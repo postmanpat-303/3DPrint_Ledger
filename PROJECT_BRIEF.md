@@ -1,0 +1,32 @@
+# 3DPrint Ledger — Product specification
+
+## Purpose
+A lightweight offline-first Windows desktop bookkeeping and production management application for a small 3D printing business selling a limited catalogue to repeat resellers. Prioritise a repeat order in under ten seconds, not corporate accounting complexity. EUR, Irish DD/MM/YYYY display, editable dates. No subscriptions or cloud dependency.
+
+## Core workflows
+- Dashboard: sales, actual receipts, expenses, outstanding balances, estimated margins, production queue, quick actions. Distinguish cash flow from sales and estimated product contribution.
+- Resellers: contact person, business name, optional address/phone/email/notes, preferred payment (Cash default, Revolut, Other), assigned products, agreed unit prices, order history and outstanding balance. Archive rather than delete.
+- Products: user-uploaded photo, name, default price, reseller-specific price, material/colour weights, average print time, items per plate, packaging, optional labour and machine wear, waste allowance, optional NAS STL/3MF path. Example names Post Savings Box and Telefon Savings Box; no invented real prices or customer data.
+- Quick order: choose reseller, show only their assigned product photo cards, +/- and direct quantity entry, today's editable date, automatic totals, repeat last order, save. Support direct sale and partial fulfilment. Status ordered/printing/ready/fulfilled; show payment status independently.
+- **Mark as Sold** opens a compact confirmation with fulfilled and payment received preselected, full remaining balance and reseller's preferred payment method prefilled, editable sale and payment dates. Untick payment received for delayed payment. Commit sale and payment atomically on confirmation; never create duplicate payments on repeated clicks. Existing deposits reduce remaining amount. Allow partial payments, combined payments allocated across orders, refunds and auditable corrections. Preserve separate order, fulfilment, sale and actual payment dates. Never mark overdue without an agreed due date.
+- Expenses: filament, printers, parts, electricity, packaging, delivery, other; date, supplier, amount, quantity, payment method, receipt photo/PDF. Filament spool weight and cost per gram; optional estimated inventory. Record waste separately from actual purchases.
+- Printers: editable profiles, measured average watts, purchase cost, maintenance, optional hourly wear. No assumed real machine consumption. Per-product/per-printer batch profiles.
+- Costing: per plate material cost=sum(grams * cost per gram); electricity=hours * watts / 1000 * EUR/kWh; wear=hours * hourly allowance. Divide plate costs by successful planned units; add per-unit packaging and optional labour, clearly defined waste markup. Validate positive batch sizes. Snapshot price and estimated cost at sale/order; future material price changes must not rewrite history. Distinguish estimated costs from actual expenses, avoid double counting.
+- Production queue: aggregate remaining quantities across resellers, estimated material and print hours by printer; account for partial fulfilment.
+- Reports: monthly sales, expenses, receipts/cash flow, outstanding balances, product margins, reseller performance, material usage, electricity, print hours, annual accountant summary. CSV, XLSX and PDF exports in reporting phase. Optional invoices/delivery notes. Not a statutory accounting package; VAT and tax treatment unresolved, do not claim compliance.
+
+## UX
+Modern understated compact desktop UI, laptop and ultrawide responsive, light/dark, consistent colour coding (green sales, amber expenses, blue resellers, purple products, red overdue). Use text labels alongside colours. Sidebar Overview / Resellers / Products / Orders / Expenses / Printers / Reports / Settings. Large product thumbnails, minimal dialogs, keyboard-friendly controls, accessible contrast, clear empty states. No fake live data. Drafts, undo/correction, duplicate detection.
+
+## Architecture
+Rust + Tauri 2, Svelte + TypeScript, SQLite via SQLx, ECharts if useful. Windows installer later. Store integer cents for money; precise decimal or scaled integer quantities/rates; round explicitly. Foreign keys, migrations, transactions, constraints and tests. Separate resellers, products, reseller_products, orders, order_items, fulfilments, payments, payment_allocations, expenses, printers, production_profiles, filament purchases, settings and audit records. Store images/receipts in managed local app-data directories with relative paths. Never commit business data, receipts, backups or secrets to Git.
+Local SQLite on laptop, not a live database over SMB. Use SQLite online backup API for consistent snapshots; package database, attachments and settings into versioned archives, verify integrity, atomic publish to user-selected NAS path, retry offline, show last success/error, retention and restore with validation and pre-restore backup. Future multi-PC editing via NAS-hosted service (e.g. Axum), not shared SQLite. No sync in MVP.
+
+## Roadmap
+1. MVP: scaffold, migrations, real persisted reseller/product CRUD and photos, quick orders, sale/payment workflow, expenses, dashboard, NAS backup/restore, CSV export.
+2. Production: printer profiles, batch costing, filament tracking, production queue.
+3. Reporting: XLSX/PDF, annual summaries, invoices and delivery notes, richer analysis.
+4. Optional: slicer metadata import, printer/smart plug integration, NAS service.
+
+## Acceptance criteria
+Create a reseller and two products, assign prices and photos, record repeat order with quantities and date, restart and verify persistence. Mark sold with default full payment, verify ledger and zero balance; another sale with payment unchecked shows debt; record later partial and combined payments and verify balances. Repeated confirmation cannot duplicate payment. Historical prices survive product price edits. Expenses persist and reports reconcile. Backup with attachments, restore into clean test directory, verify records; NAS offline does not block normal use. Validate input, test cost math and migrations, document build/run/test steps. Never claim unrun tests passed.
