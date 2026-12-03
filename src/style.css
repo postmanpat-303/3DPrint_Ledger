@@ -21,10 +21,14 @@ small{display:block;font-size:12px}
 .sidebar{height:100vh;position:sticky;top:0;background:#17263a;color:#ecf4ff;display:flex;flex-direction:column;padding:23px 13px 15px}
 .brand{font-size:15px;display:flex;gap:10px;align-items:center;margin:0 4px 29px;white-space:nowrap}
 .brand small{color:#afc0d5;font-size:11px}
-.mark{width:37px;height:37px;display:grid;place-items:center;border-radius:11px;background:#aee8dd;color:#193e41;font-size:27px;font-weight:800}
+.mark{width:37px;height:37px;display:grid;place-items:center;border-radius:11px;background:#aee8dd;color:#193e41;font-size:15px;font-weight:800}
 nav{display:grid;gap:4px}
 nav button{background:transparent;color:#c1cee0;text-align:left;border:0;padding:9px 10px;display:flex;align-items:center;gap:10px;font-weight:500}
-nav button span{width:20px;text-align:center;font-size:17px}
+nav .nav-dot{width:8px;height:8px;border-radius:50%;margin:0 6px;background:#a4b7ce;flex:none}
+nav button[data-page="Resellers"] .nav-dot{background:#83b9fd}
+nav button[data-page="Products"] .nav-dot{background:#c9adf8}
+nav button[data-page="Orders"] .nav-dot{background:#7ddfc0}
+nav button[data-page="Expenses"] .nav-dot{background:#f9c178}
 nav button:hover:not(:disabled),nav button.current{background:#2b415c;color:#fff}
 .local{margin-top:auto;color:#b5c5d6;padding:8px 10px;font-size:12px;display:flex;align-items:center;gap:8px}
 .local i{width:7px;height:7px;border-radius:50%;background:#7ddfc0}
@@ -52,7 +56,6 @@ main>.panel{margin-top:14px}
 .metric{border-top:3px solid #4f87d5;padding:13px 15px 14px;display:grid;gap:3px}
 .metric.green{border-top-color:#269878}
 .metric.amber{border-top-color:#ba7b33}
-.metric.purple{border-top-color:#8b6ac8}
 .metric span{font-weight:600;color:var(--muted)}
 .metric strong,.sale-total strong{font-size:24px;letter-spacing:-.5px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .section-head,.padded,.settings{padding:14px 16px}
@@ -61,7 +64,14 @@ main>.panel{margin-top:14px}
 .reseller{border-top:3px solid #5a91da}
 .empty{padding:17px 16px}
 .badge{display:inline-flex;align-items:center;background:var(--chip);color:var(--ink);font-size:11px;padding:3px 8px;border-radius:99px;white-space:nowrap}
-.badge.green{background:#dcf4ea;color:#17533e}
+.badge[data-tone="green"]{background:#dcf4ea;color:#17533e}
+.badge[data-tone="amber"]{background:#fff0d6;color:#713d0c}
+.badge[data-tone="blue"]{background:#e2eeff;color:#214f91}
+.badge[data-tone="purple"]{background:#f0e7fd;color:#5c368c}
+.dark .badge[data-tone="green"]{background:#193f36;color:#a6ead1}
+.dark .badge[data-tone="amber"]{background:#4b331e;color:#ffda8e}
+.dark .badge[data-tone="blue"]{background:#243e61;color:#bbd7ff}
+.dark .badge[data-tone="purple"]{background:#3d3053;color:#e3c9ff}
 .product-photo{position:relative;display:grid;place-items:center;aspect-ratio:16/10;background:var(--chip)}
 .catalogue .product-photo{aspect-ratio:1}
 .product-photo img{position:absolute;inset:0;width:100%;height:100%;padding:8px;object-fit:contain}

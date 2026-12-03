@@ -7,7 +7,6 @@
 
   const pages=['Overview','Resellers','Products','Orders','Expenses','Printers','Reports','Settings'] as const;
   type Page=typeof pages[number];
-  const icons=['?','?','?','=','?','?','?','?'];
   let page=$state<Page>('Overview');
   let ledger=$state<Ledger>({resellers:[],products:[],assignments:[],orders:[],payments:[],expenses:[],settings:{}});
   let loaded=$state(false), busy=$state(false), nasBusy=$state(false), dark=$state(false);
@@ -133,15 +132,17 @@
   async function receipt(id:number){
     try{const f=await invoke<Attachment>('attachment',{id});download('receipt-'+id+'.'+f.mime.split('/')[1],new Blob([Uint8Array.from(atob(f.data),c=>c.charCodeAt(0))],{type:f.mime}));}catch(e){fail(e);}
   }
+  const fulfilmentTone: Record<string,string> = {Printing:'purple',Ready:'blue',Fulfilled:'green'};
+  const paymentTone: Record<string,string> = {Paid:'green','Part-paid':'amber',Unpaid:'amber',Deposit:'blue'};
   function paymentLabel(o:Order){return o.paid>=o.total?'Paid':o.paid>0?(o.sold_on?'Part-paid':'Deposit'):(o.sold_on?'Unpaid':'No payment');}
 </script>
 
 <div class:dark class="shell">
   <aside class="sidebar">
-    <div class="brand"><span class="mark">?</span><div>3DPrint <strong>Ledger</strong><small>Workshop accounts</small></div></div>
+    <div class="brand"><span class="mark" aria-hidden="true">3D</span><div>3DPrint <strong>Ledger</strong><small>Workshop accounts</small></div></div>
     <nav aria-label="Main navigation">
-      {#each pages as p,index}
-        <button class:current={page===p} aria-current={page===p?'page':undefined} onclick={()=>go(p)}><span aria-hidden="true">{icons[index]}</span>{p}</button>
+      {#each pages as p}
+        <button class:current={page===p} data-page={p} aria-current={page===p?'page':undefined} onclick={()=>go(p)}><span class="nav-dot" aria-hidden="true"></span>{p}</button>
       {/each}
     </nav>
     <div class="local"><i></i> Local ledger</div>
@@ -168,15 +169,15 @@
       <div class="toolbar"><label>Reporting month <input type="month" bind:value={month}></label></div>
       <section class="metrics" aria-label="Ledger totals">
         <article class="metric green"><span>Sales</span><strong>{money(sales)}</strong><small>{sold.length} sold orders</small></article>
-        <article class="metric blue"><span>Net receipts</span><strong>{money(receipts)}</strong><small>Payments less refunds</small></article>
+        <article class="metric green"><span>Net receipts</span><strong>{money(receipts)}</strong><small>Payments less refunds</small></article>
         <article class="metric amber"><span>Expenses</span><strong>{money(costs)}</strong><small>Recorded purchases</small></article>
-        <article class="metric purple"><span>Outstanding</span><strong>{money(outstanding)}</strong><small>All sold orders</small></article>
+        <article class="metric amber"><span>Outstanding</span><strong>{money(outstanding)}</strong><small>All sold orders</small></article>
       </section>
       {#if page==='Overview'}
         <section class="panel">
           <div class="section-head"><div><h2>Production queue</h2><p>{openOrders.length} open orders</p></div><button onclick={()=>go('Orders')}>All orders</button></div>
           {#each openOrders.slice(0,8) as o}
-            <div class="line"><div><strong>{o.business}</strong><small>#{o.id} � {o.items.filter(i=>i.qty>i.fulfilled).map(i=>(i.qty-i.fulfilled)+' � '+i.name).join(', ')}</small></div><span class="badge">{o.status}</span></div>
+            <div class="line"><div><strong>{o.business}</strong><small>#{o.id} � {o.items.filter(i=>i.qty>i.fulfilled).map(i=>(i.qty-i.fulfilled)+' � '+i.name).join(', ')}</small></div><span class="badge" data-tone={fulfilmentTone[o.status]}>{o.status}</span></div>
           {:else}<p class="empty">New orders appear here until they're fulfilled.</p>{/each}
         </section>
         {#if !ledger.resellers.length||!ledger.products.length}
@@ -215,7 +216,7 @@
       <section class="panel order-list">
         {#each ledger.orders.filter(o=>(history===null||o.reseller===history)&&(o.business+' '+o.id+' '+o.items.map(i=>i.name).join(' ')).toLowerCase().includes(search.toLowerCase())) as o (o.id)}
           <details>
-            <summary><span><strong>{o.business}</strong><small>#{o.id} � {date(o.ordered_on)}{o.sold_on?' � Sold '+date(o.sold_on):''}</small></span><span class="actions"><span class="badge">{o.status}</span><span class="badge" class:green={paymentLabel(o)==='Paid'}>{paymentLabel(o)}</span></span><strong>{money(o.total)}</strong></summary>
+            <summary><span><strong>{o.business}</strong><small>#{o.id} � {date(o.ordered_on)}{o.sold_on?' � Sold '+date(o.sold_on):''}</small></span><span class="actions"><span class="badge" data-tone={fulfilmentTone[o.status]}>{o.status}</span><span class="badge" data-tone={paymentTone[paymentLabel(o)]}>{paymentLabel(o)}</span></span><strong>{money(o.total)}</strong></summary>
             {#each o.items as i}<div class="line"><span>{i.qty} � {i.name} � {money(i.price)} each</span><small>{i.fulfilled}/{i.qty} fulfilled</small></div>{/each}
             {#each ledger.payments.filter(p=>p.lines.some(l=>l.order_id===o.id)) as p}
               <div class="line"><span>{p.amount<0?'Refund':'Payment'} � {date(p.paid_on)} � {p.method}{p.note?' � '+p.note:''}</span><strong>{money(p.lines.find(l=>l.order_id===o.id)?.amount??0)}</strong></div>
