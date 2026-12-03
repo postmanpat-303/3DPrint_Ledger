@@ -17,7 +17,11 @@ jobs:
       - run: npm run check
       - run: npm run build
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
       - run: cargo test --manifest-path src-tauri/Cargo.toml
+        if: always()
       - run: npm run tauri build -- --no-bundle
       - uses: actions/upload-artifact@v4
         with:
