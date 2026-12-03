@@ -1,0 +1,484 @@
+use base64::{engine::general_purpose::STANDARD, Engine};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sqlx::{
+    sqlite::{SqliteConnectOptions, SqlitePoolOptions},
+    SqliteConnection, SqlitePool,
+};
+use std::path::Path;
+
+pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+pub const METHODS: [&str; 3] = ["Cash", "Revolut", "Other"];
+
+pub async fn open(path: &Path) -> Result<SqlitePool> {
+    let db = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            SqliteConnectOptions::new()
+                .filename(path)
+                .create_if_missing(true)
+                .foreign_keys(true)
+                .busy_timeout(std::time::Duration::from_secs(5)),
+        )
+        .await?;
+    sqlx::migrate!().run(&db).await?;
+    Ok(db)
+}
+
+fn required(value: &str) -> Result<&str> {
+    let value = value.trim();
+    if value.is_empty() || value.len() > 1000 {
+        return Err("Enter a name of 1-1000 bytes.".into());
+    }
+    Ok(value)
+}
+fn date(value: &str) -> Result<&str> {
+    let parsed = chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d")?;
+    if parsed.to_string() != value || value.len() != 10 {
+        return Err("Use a valid calendar date.".into());
+    }
+    Ok(value)
+}
+fn method(value: &str) -> Result<&str> {
+    if !METHODS.contains(&value) {
+        return Err("Select Cash, Revolut or Other.".into());
+    }
+    Ok(value)
+}
+fn money(value: i64) -> Result<i64> {
+    if !(0..=100_000_000).contains(&value) {
+        return Err("Enter an amount between ?0 and ?1,000,000.".into());
+    }
+    Ok(value)
+}
+
+#[derive(Deserialize)]
+struct Reseller {
+    id: Option<i64>,
+    person: String,
+    business: String,
+    address: String,
+    phone: String,
+    email: String,
+    notes: String,
+    method: String,
+    archived: bool,
+    assignments: Vec<Assignment>,
+}
+#[derive(Deserialize)]
+struct Assignment {
+    product: i64,
+    price: Option<i64>,
+}
+#[derive(Deserialize)]
+struct FileInput {
+    mime: String,
+    data: String,
+}
+#[derive(Deserialize)]
+struct Product {
+    id: Option<i64>,
+    name: String,
+    price: i64,
+    archived: bool,
+    file: Option<FileInput>,
+    remove_photo: bool,
+}
+#[derive(Deserialize)]
+struct Order {
+    request: String,
+    reseller: i64,
+    ordered_on: String,
+    items: Vec<Item>,
+}
+#[derive(Deserialize)]
+struct Item {
+    product: i64,
+    qty: i64,
+}
+#[derive(Deserialize)]
+struct Sale {
+    id: i64,
+    sold_on: String,
+    fulfilled_on: Option<String>,
+    payment: Option<SalePayment>,
+}
+#[derive(Deserialize)]
+struct SalePayment {
+    paid_on: String,
+    method: String,
+    expected: i64,
+}
+#[derive(Deserialize)]
+struct Payment {
+    request: String,
+    reseller: i64,
+    paid_on: String,
+    method: String,
+    note: String,
+    lines: Vec<Allocation>,
+}
+#[derive(Deserialize)]
+struct Allocation {
+    order_id: i64,
+    amount: i64,
+}
+#[derive(Deserialize)]
+struct Expense {
+    id: Option<i64>,
+    category: String,
+    supplier: String,
+    spent_on: String,
+    cents: i64,
+    quantity: i64,
+    method: String,
+    file: Option<FileInput>,
+    remove_receipt: bool,
+}
+#[derive(Deserialize)]
+struct Fulfil {
+    id: i64,
+    fulfilled_on: String,
+    items: Vec<Item>,
+}
+
+async fn attachment(db: &mut SqliteConnection, file: FileInput, pdf: bool) -> Result<i64> {
+    if file.data.len() > 14_000_000 {
+        return Err("Choose a file up to 10 MB.".into());
+    }
+    let bytes = STANDARD.decode(file.data)?;
+    let valid = match file.mime.as_str() {
+        "image/png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "image/jpeg" => bytes.starts_with(b"\xff\xd8\xff"),
+        "image/webp" => bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"),
+        "application/pdf" => pdf && bytes.starts_with(b"%PDF-"),
+        _ => false,
+    };
+    if !valid || bytes.len() > 10 * 1024 * 1024 {
+        return Err("Choose a supported image or PDF up to 10 MB.".into());
+    }
+    Ok(
+        sqlx::query("INSERT INTO attachments(mime,bytes) VALUES(?,?)")
+            .bind(file.mime)
+            .bind(bytes)
+            .execute(db)
+            .await?
+            .last_insert_rowid(),
+    )
+}
+pub async fn file(db: &SqlitePool, id: i64) -> Result<Value> {
+    let (mime, bytes): (String, Vec<u8>) =
+        sqlx::query_as("SELECT mime,bytes FROM attachments WHERE id=?")
+            .bind(id)
+            .fetch_one(db)
+            .await?;
+    Ok(json!({"mime":mime,"data":STANDARD.encode(bytes)}))
+}
+async fn audit(db: &mut SqliteConnection, action: &str, id: i64, details: &str) -> Result<()> {
+    sqlx::query("INSERT INTO audit(action,entity,details) VALUES(?,?,?)")
+        .bind(action)
+        .bind(id)
+        .bind(details)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+async fn allocate(db: &mut SqliteConnection, p: Payment) -> Result<i64> {
+    if let Some(id) = sqlx::query_scalar("SELECT id FROM payments WHERE request=?")
+        .bind(&p.request)
+        .fetch_optional(&mut *db)
+        .await?
+    {
+        return Ok(id);
+    }
+    let mut total = 0i64;
+    let mut seen = std::collections::HashSet::new();
+    let refund = p.lines.first().is_some_and(|line| line.amount < 0);
+    if p.lines.is_empty() || (refund && p.note.trim().is_empty()) {
+        return Err("Enter allocations and include a reason for a refund.".into());
+    }
+    for line in &p.lines {
+        let (owner, amount, paid): (i64, i64, i64) =
+            sqlx::query_as("SELECT reseller,total,paid FROM order_balances WHERE id=?")
+                .bind(line.order_id)
+                .fetch_one(&mut *db)
+                .await?;
+        if owner != p.reseller
+            || !seen.insert(line.order_id)
+            || line.amount == 0
+            || (line.amount < 0) != refund
+            || line.amount < -paid
+            || line.amount > amount - paid
+        {
+            return Err("Check each allocation against its order balance.".into());
+        }
+        total = total
+            .checked_add(line.amount)
+            .ok_or("Payment is too large.")?;
+    }
+    let id = sqlx::query(
+        "INSERT INTO payments(request,reseller,paid_on,method,amount,note) VALUES(?,?,?,?,?,?)",
+    )
+    .bind(required(&p.request)?)
+    .bind(p.reseller)
+    .bind(date(&p.paid_on)?)
+    .bind(method(&p.method)?)
+    .bind(total)
+    .bind(&p.note)
+    .execute(&mut *db)
+    .await?
+    .last_insert_rowid();
+    for line in p.lines {
+        sqlx::query("INSERT INTO payment_allocations VALUES(?,?,?)")
+            .bind(id)
+            .bind(line.order_id)
+            .bind(line.amount)
+            .execute(&mut *db)
+            .await?;
+    }
+    audit(db, if refund { "refund" } else { "receipt" }, id, &p.note).await?;
+    Ok(id)
+}
+async fn fulfil(db: &mut SqliteConnection, data: Fulfil) -> Result<()> {
+    date(&data.fulfilled_on)?;
+    if data.items.is_empty() {
+        return Err("Enter a quantity to fulfil.".into());
+    }
+    for item in data.items {
+        let left: i64 = sqlx::query_scalar("SELECT qty-COALESCE((SELECT SUM(qty) FROM fulfilments f WHERE f.order_id=i.order_id AND f.product=i.product),0) FROM order_items i WHERE order_id=? AND product=?")
+            .bind(data.id).bind(item.product).fetch_one(&mut *db).await?;
+        if !(1..=left).contains(&item.qty) {
+            return Err("Fulfilled quantity exceeds the remaining quantity.".into());
+        }
+        sqlx::query("INSERT INTO fulfilments(order_id,product,qty,fulfilled_on) VALUES(?,?,?,?)")
+            .bind(data.id)
+            .bind(item.product)
+            .bind(item.qty)
+            .bind(&data.fulfilled_on)
+            .execute(&mut *db)
+            .await?;
+    }
+    sqlx::query("UPDATE orders SET status='Fulfilled' WHERE id=? AND
+        (SELECT SUM(qty) FROM order_items WHERE order_id=?)=(SELECT SUM(qty) FROM fulfilments WHERE order_id=?)")
+        .bind(data.id).bind(data.id).bind(data.id).execute(&mut *db).await?;
+    audit(db, "fulfilment", data.id, &data.fulfilled_on).await
+}
+
+pub async fn mutate(db: &SqlitePool, action: &str, data: Value) -> Result<i64> {
+    let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
+    let id = match action {
+        "reseller" => {
+            let r: Reseller = serde_json::from_value(data)?;
+            let id = sqlx::query_scalar::<_, i64>("INSERT INTO resellers(id,person,business,address,phone,email,notes,method,archived)
+                VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET person=excluded.person,business=excluded.business,address=excluded.address,
+                phone=excluded.phone,email=excluded.email,notes=excluded.notes,method=excluded.method,archived=excluded.archived RETURNING id")
+                .bind(r.id).bind(required(&r.person)?).bind(required(&r.business)?).bind(r.address).bind(r.phone)
+                .bind(r.email).bind(r.notes).bind(method(&r.method)?).bind(r.archived).fetch_one(&mut *tx).await?;
+            sqlx::query("DELETE FROM reseller_products WHERE reseller=?")
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+            for a in r.assignments {
+                sqlx::query("INSERT INTO reseller_products VALUES(?,?,?)")
+                    .bind(id)
+                    .bind(a.product)
+                    .bind(a.price.map(money).transpose()?)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            id
+        }
+        "product" => {
+            let p: Product = serde_json::from_value(data)?;
+            let file = match p.file {
+                Some(f) => Some(attachment(&mut tx, f, false).await?),
+                None => None,
+            };
+            sqlx::query_scalar(
+                "INSERT INTO products(id,name,price,photo,archived) VALUES(?,?,?,?,?)
+                ON CONFLICT(id) DO UPDATE SET name=excluded.name,price=excluded.price,
+                photo=CASE WHEN ? THEN NULL ELSE COALESCE(excluded.photo,products.photo) END,
+                archived=excluded.archived RETURNING id",
+            )
+            .bind(p.id)
+            .bind(required(&p.name)?)
+            .bind(money(p.price)?)
+            .bind(file)
+            .bind(p.archived)
+            .bind(p.remove_photo)
+            .fetch_one(&mut *tx)
+            .await?
+        }
+        "order" => {
+            let o: Order = serde_json::from_value(data)?;
+            if let Some(id) = sqlx::query_scalar("SELECT id FROM orders WHERE request=?")
+                .bind(&o.request)
+                .fetch_optional(&mut *tx)
+                .await?
+            {
+                return Ok(id);
+            }
+            if o.items.is_empty() || o.items.len() > 100 {
+                return Err("Enter quantities for 1-100 products.".into());
+            }
+            let active: bool = sqlx::query_scalar("SELECT NOT archived FROM resellers WHERE id=?")
+                .bind(o.reseller)
+                .fetch_one(&mut *tx)
+                .await?;
+            if !active {
+                return Err("This reseller is archived.".into());
+            }
+            let id = sqlx::query("INSERT INTO orders(request,reseller,ordered_on) VALUES(?,?,?)")
+                .bind(required(&o.request)?)
+                .bind(o.reseller)
+                .bind(date(&o.ordered_on)?)
+                .execute(&mut *tx)
+                .await?
+                .last_insert_rowid();
+            for item in o.items {
+                let (name, price): (String,i64) = sqlx::query_as("SELECT p.name,COALESCE(a.price,p.price) FROM reseller_products a
+                    JOIN products p ON p.id=a.product WHERE a.reseller=? AND a.product=? AND NOT p.archived")
+                    .bind(o.reseller).bind(item.product).fetch_one(&mut *tx).await?;
+                sqlx::query("INSERT INTO order_items VALUES(?,?,?,?,?)")
+                    .bind(id)
+                    .bind(item.product)
+                    .bind(name)
+                    .bind(item.qty)
+                    .bind(price)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            id
+        }
+        "status" => {
+            let id = data["id"].as_i64().ok_or("Missing order.")?;
+            let status = data["status"].as_str().ok_or("Missing status.")?;
+            if !["Ordered", "Printing", "Ready"].contains(&status) {
+                return Err("Select an open production status.".into());
+            }
+            if sqlx::query("UPDATE orders SET status=? WHERE id=? AND status<>'Fulfilled'")
+                .bind(status)
+                .bind(id)
+                .execute(&mut *tx)
+                .await?
+                .rows_affected()
+                != 1
+            {
+                return Err("Only open orders can change production status.".into());
+            }
+            id
+        }
+        "fulfil" => {
+            let f: Fulfil = serde_json::from_value(data)?;
+            let id = f.id;
+            fulfil(&mut tx, f).await?;
+            id
+        }
+        "sale" => {
+            let s: Sale = serde_json::from_value(data)?;
+            let (reseller, total, paid, sold): (i64, i64, i64, Option<String>) =
+                sqlx::query_as("SELECT reseller,total,paid,sold_on FROM order_balances WHERE id=?")
+                    .bind(s.id)
+                    .fetch_one(&mut *tx)
+                    .await?;
+            if sold.is_some() {
+                return Ok(s.id);
+            }
+            sqlx::query("UPDATE orders SET sold_on=? WHERE id=?")
+                .bind(date(&s.sold_on)?)
+                .bind(s.id)
+                .execute(&mut *tx)
+                .await?;
+            if let Some(fulfilled_on) = s.fulfilled_on {
+                let items = sqlx::query_as::<_, (i64,i64)>("SELECT product,qty-COALESCE((SELECT SUM(f.qty) FROM fulfilments f WHERE f.order_id=i.order_id AND f.product=i.product),0)
+                    FROM order_items i WHERE order_id=?").bind(s.id).fetch_all(&mut *tx).await?.into_iter()
+                    .filter(|&(_,qty)| qty > 0).map(|(product,qty)| Item {product,qty}).collect::<Vec<_>>();
+                if !items.is_empty() {
+                    fulfil(
+                        &mut tx,
+                        Fulfil {
+                            id: s.id,
+                            fulfilled_on,
+                            items,
+                        },
+                    )
+                    .await?;
+                }
+            }
+            if let Some(p) = s.payment {
+                if p.expected != total - paid {
+                    return Err("The remaining balance changed. Refresh and confirm again.".into());
+                }
+                if p.expected > 0 {
+                    allocate(
+                        &mut tx,
+                        Payment {
+                            request: format!("sale:{}", s.id),
+                            reseller,
+                            paid_on: p.paid_on,
+                            method: p.method,
+                            note: String::new(),
+                            lines: vec![Allocation {
+                                order_id: s.id,
+                                amount: p.expected,
+                            }],
+                        },
+                    )
+                    .await?;
+                }
+            }
+            s.id
+        }
+        "payment" => {
+            let p: Payment = serde_json::from_value(data)?;
+            if !p.request.starts_with("payment:") {
+                return Err("Invalid payment reference.".into());
+            }
+            allocate(&mut tx, p).await?
+        }
+        "expense" => {
+            let e: Expense = serde_json::from_value(data)?;
+            let file = match e.file {
+                Some(f) => Some(attachment(&mut tx, f, true).await?),
+                None => None,
+            };
+            sqlx::query_scalar("INSERT INTO expenses(id,category,supplier,spent_on,cents,quantity,method,receipt) VALUES(?,?,?,?,?,?,?,?)
+                ON CONFLICT(id) DO UPDATE SET category=excluded.category,supplier=excluded.supplier,spent_on=excluded.spent_on,
+                cents=excluded.cents,quantity=excluded.quantity,method=excluded.method,
+                receipt=CASE WHEN ? THEN NULL ELSE COALESCE(excluded.receipt,expenses.receipt) END RETURNING id")
+                .bind(e.id).bind(e.category).bind(required(&e.supplier)?).bind(date(&e.spent_on)?).bind(money(e.cents)?)
+                .bind(e.quantity).bind(method(&e.method)?).bind(file).bind(e.remove_receipt).fetch_one(&mut *tx).await?
+        }
+        _ => return Err("Unknown ledger action.".into()),
+    };
+    if action != "payment" && action != "fulfil" {
+        audit(&mut tx, action, id, "").await?;
+    }
+    if ["expense", "product"].contains(&action) {
+        sqlx::query("DELETE FROM attachments WHERE id NOT IN (SELECT photo FROM products WHERE photo IS NOT NULL)
+            AND id NOT IN (SELECT receipt FROM expenses WHERE receipt IS NOT NULL)").execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    Ok(id)
+}
+
+pub async fn snapshot(db: &SqlitePool) -> Result<Value> {
+    let statement = r#"SELECT json_object(
+      'resellers',json((SELECT json_group_array(json_object('id',id,'person',person,'business',business,'address',address,
+        'phone',phone,'email',email,'notes',notes,'method',method,'archived',archived)) FROM resellers ORDER BY business)),
+      'products',json((SELECT json_group_array(json_object('id',id,'name',name,'price',price,'photo',photo,'archived',archived)) FROM products)),
+      'assignments',json((SELECT json_group_array(json_object('reseller',reseller,'product',product,'price',price)) FROM reseller_products)),
+      'orders',json((SELECT json_group_array(json_object('id',id,'reseller',reseller,'business',business,'method',method,
+        'ordered_on',ordered_on,'sold_on',sold_on,'status',status,'total',total,'paid',paid,'items',json((
+            SELECT json_group_array(json_object('product',i.product,'name',i.name,'qty',i.qty,'price',i.price,
+              'fulfilled',COALESCE((SELECT SUM(f.qty) FROM fulfilments f WHERE f.order_id=i.order_id AND f.product=i.product),0)))
+            FROM order_items i WHERE i.order_id=b.id)))) FROM (SELECT * FROM order_balances ORDER BY ordered_on DESC,id DESC) b)),
+      'payments',json((SELECT json_group_array(json_object('id',id,'reseller',reseller,'paid_on',paid_on,'method',method,'amount',amount,'note',note,
+        'lines',json((SELECT json_group_array(json_object('order_id',order_id,'amount',amount)) FROM payment_allocations WHERE payment=p.id)))) FROM payments p)),
+      'expenses',json((SELECT json_group_array(json_object('id',id,'category',category,'supplier',supplier,'spent_on',spent_on,
+        'cents',cents,'quantity',quantity,'method',method,'receipt',receipt)) FROM expenses)),
+      'settings',json((SELECT json_group_object(key,value) FROM settings))
+    )"#;
+    let raw: String = sqlx::query_scalar(statement).fetch_one(db).await?;
+    Ok(serde_json::from_str(&raw)?)
+}

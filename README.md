@@ -1,10 +1,40 @@
 # 3DPrint Ledger
 
-A simple desktop bookkeeping and order management application for small 3D printing businesses. Manage repeat resellers, product photographs, orders, cash and Revolut payments, expenses and production costs without unnecessary complexity.
+Offline Windows bookkeeping for a small 3D-printing workshop. The first test version opens an empty ledger.
 
-**Status:** Planning / initial development. No working application yet.
+## Run on Windows
 
-- [Product and technical brief](PROJECT_BRIEF.md)
-- [Development instructions](AGENTS.md)
+Install Node.js 22 or newer, stable Rust with the MSVC toolchain, Visual Studio Build Tools with **Desktop development with C++**, and Microsoft Edge WebView2 Runtime.
 
-Planned stack: Rust, Tauri, Svelte, TypeScript and SQLite. Local-first storage with optional NAS backups.
+```powershell
+npm install
+npm run tauri dev
+```
+
+Local checks and a standalone executable:
+
+```powershell
+npm run check
+npm run build
+cargo test --manifest-path src-tauri/Cargo.toml
+npm run tauri build -- --no-bundle
+```
+
+The executable is written to `src-tauri/target/release/ledger.exe`. WebView2 must be installed on the test PC.
+
+## First local test
+
+1. Add two products and photos, then create a reseller and assign both products. Leave a reseller price blank to use the catalogue price.
+2. Place an order from the reseller card. Enter quantities, save, then restart the app. Place another order using **Repeat last order**.
+3. Open an order and choose **Mark as sold**. Confirm the preselected receipt and verify the balance is zero. On another order untick **Payment received** and verify the balance remains outstanding.
+4. Use **Record payment** for a partial receipt or a receipt split across orders from the same reseller. For a receipt correction, reverse the affected allocation with a reason and enter the corrected receipt. The original and reversal remain in history.
+5. Record an expense with a receipt and check the monthly totals and CSV exports. CSV monetary columns use integer euro cents.
+6. In Settings, save an existing local or NAS folder and choose **Back up now**. Restore a backup only into a ledger you are ready to replace. Disconnect the NAS and check that local entry still works.
+
+## Storage and scope
+
+- The live SQLite database lives under the current user's local application data. The SQLite online backup API produces a versioned, self-contained `.ledger` file. It is checked locally and again on the destination before being renamed into place. A daily backup is attempted while the app runs and failures retry at the next 15-minute check. The newest 14 scheduled or manual backups are retained. The currently running backup keeps its original destination if the app exits before a future settings change can apply.
+- Phase 1 stores photos and expense receipts as managed SQLite attachments. This differs from the brief's relative file paths and multi-file archive. A single consistent snapshot therefore contains the records, receipts, photos and backup configuration. Appearance is a per-PC setting in WebView storage. Restore checks integrity and the schema version, and keeps a local pre-restore safety copy.
+- Resellers and products are archived. Payments are append-only and corrections use a signed reversal. Separate sale and fulfilment dates are stored. Repeat entry uses current agreed prices and the prior quantities. Direct sale saves the order before asking for sale confirmation, so cancelling that confirmation leaves an open order.
+- Printer profiles, material costing, spool weights, estimated margins and production estimates belong to Phase 2. XLSX/PDF reports and invoice workflows are later work. Phase 1 has no draft autosave, generic undo or duplicate detection across independently entered orders. Automatic retries of the same order/payment request and repeated sale confirmation are idempotent.
+- NAS destinations are entered as paths. Backups and receipts contain business data. Keep them on storage with appropriate access permissions.

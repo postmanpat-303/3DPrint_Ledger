@@ -1,0 +1,357 @@
+
+<script lang="ts">
+  import { onMount, tick } from 'svelte';
+  import { invoke } from '@tauri-apps/api/core';
+  import { methods,categories,today,money,euro,date,cents } from './types';
+  import type { Ledger,Reseller,Product,Order,Expense,Attachment,Method } from './types';
+
+  const pages=['Overview','Resellers','Products','Orders','Expenses','Printers','Reports','Settings'] as const;
+  type Page=typeof pages[number];
+  const icons=['?','?','?','=','?','?','?','?'];
+  let page=$state<Page>('Overview');
+  let ledger=$state<Ledger>({resellers:[],products:[],assignments:[],orders:[],payments:[],expenses:[],settings:{}});
+  let loaded=$state(false), busy=$state(false), nasBusy=$state(false), dark=$state(false);
+  let error=$state(''), notice=$state(''), search=$state(''), editor=$state('');
+  let month=$state(today().slice(0,7)), folder=$state(''), restorePath=$state('');
+  let history=$state<number|null>(null), photos=$state<Record<number,string>>({});
+  let dialog:HTMLDialogElement;
+  let reseller=$state(blankReseller()), product=$state(blankProduct()), expense=$state(blankExpense());
+  let assignments=$state<Record<number,string>>({}), quantities=$state<Record<number,number|undefined>>({});
+  let amounts=$state<Record<number,string>>({});
+  let file=$state<Attachment|null>(null), removeFile=$state(false);
+  let target=$state<Order|null>(null), owner=$state(0), direct=$state(false);
+  let request=$state(''), orderDate=$state(today()), soldOn=$state(today()), fulfilledOn=$state(today()), paidOn=$state(today());
+  let paid=$state(true), fulfilled=$state(true), refund=$state(false), note=$state(''), method=$state<Method>('Cash');
+  const catalogue=$derived(ledger.assignments.filter(a=>a.reseller===owner).flatMap(a=>{
+    const p=ledger.products.find(p=>p.id===a.product&&!p.archived);
+    return p?[{...p,price:a.price??p.price}]:[];
+  }));
+  const openOrders=$derived(ledger.orders.filter(o=>o.status!=='Fulfilled'));
+  const sold=$derived(ledger.orders.filter(o=>o.sold_on?.startsWith(month)));
+  const sales=$derived(sold.reduce((sum,o)=>sum+o.total,0));
+  const receipts=$derived(ledger.payments.filter(p=>p.paid_on.startsWith(month)).reduce((sum,p)=>sum+p.amount,0));
+  const costs=$derived(ledger.expenses.filter(e=>e.spent_on.startsWith(month)).reduce((sum,e)=>sum+e.cents,0));
+  const outstanding=$derived(ledger.orders.filter(o=>o.sold_on).reduce((sum,o)=>sum+o.total-o.paid,0));
+  const balances=$derived(ledger.orders.filter(o=>o.reseller===owner&&(refund?o.paid>0:o.total>o.paid)));
+  const chosen=$derived(catalogue.filter(p=>(quantities[p.id]||0)>0));
+  const total=$derived(chosen.reduce((sum,p)=>sum+(quantities[p.id]||0)*p.price,0));
+  function blankReseller(){return {id:null as number|null,business:'',person:'',address:'',email:'',phone:'',notes:'',archived:false,method:'Cash' as Method};}
+  function blankProduct(){return {id:null as number|null,name:'',amount:'',archived:false,photo:null as number|null};}
+  function blankExpense(){return {id:null as number|null,supplier:'',category:'Filament',spent_on:today(),amount:'',quantity:1 as number|undefined,method:'Cash' as Method,receipt:null as number|null};}
+  function fail(e:unknown){error=e instanceof Error?e.message:String(e);}
+  async function refresh(){
+    ledger=await invoke<Ledger>('read_ledger');
+    await Promise.all(ledger.products.flatMap(p=>p.photo===null||photos[p.photo]?[]:[p.photo]).map(async id=>{
+      try {const f=await invoke<Attachment>('attachment',{id});photos[id]='data:'+f.mime+';base64,'+f.data;}catch(e){fail(e);}
+    }));
+  }
+  onMount(()=>{
+    dark=localStorage.getItem('theme')==='dark';
+    refresh().then(()=>{folder=ledger.settings.backup_folder||'';loaded=true;}).catch(fail);
+    const interval=setInterval(()=>{if(page==='Settings'&&!editor&&!nasBusy)refresh().catch(fail);},15000);
+    return ()=>clearInterval(interval);
+  });
+  function go(p:Page){page=p;history=null;search='';error='';notice='';}
+  async function show(name:string){editor=name;error='';notice='';await tick();if(!dialog.open)dialog.showModal();}
+  function close(){dialog.close();editor='';error='';}
+  function editReseller(r?:Reseller){
+    reseller=r?{...r,archived:!!r.archived}:blankReseller();
+    assignments=Object.fromEntries(ledger.assignments.filter(a=>a.reseller===r?.id).map(a=>[a.product,a.price===null?'':euro(a.price)]));
+    show('Reseller');
+  }
+  function editProduct(p?:Product){product=p?{...p,archived:!!p.archived,amount:euro(p.price)}:blankProduct();file=null;removeFile=false;show('Product');}
+  function editExpense(e?:Expense){expense=e?{...e,amount:euro(e.cents)}:blankExpense();file=null;removeFile=false;show('Expense');}
+  function newOrder(id=0){owner=id;quantities={};orderDate=today();request=crypto.randomUUID();direct=false;show('New order');}
+  function repeat(){
+    const last=ledger.orders.find(o=>o.reseller===owner);
+    if(last)quantities=Object.fromEntries(last.items.filter(i=>catalogue.some(p=>p.id===i.product)).map(i=>[i.product,i.qty]));
+  }
+  function sale(o:Order){target=o;soldOn=today();fulfilledOn=today();paidOn=today();paid=o.total>o.paid;fulfilled=o.status!=='Fulfilled';method=o.method;show('Mark as sold');}
+  function fulfil(o:Order){target=o;fulfilledOn=today();quantities={};show('Fulfil items');}
+  function payer(id:number){owner=id;amounts={};method=ledger.resellers.find(r=>r.id===id)?.method??'Cash';}
+  function payment(o?:Order){
+    payer(o?.reseller??0);paidOn=today();note='';refund=false;request='payment:'+crypto.randomUUID();
+    if(o&&o.total>o.paid)amounts[o.id]=euro(o.total-o.paid);
+    show('Record payment');
+  }
+  async function upload(event:Event){
+    const input=event.currentTarget as HTMLInputElement;
+    const picked=input.files?.[0];file=null;error='';
+    if(!picked)return;
+    if(picked.size>10*1024*1024){input.value='';error='Choose a file up to 10 MB.';return;}
+    const reader=new FileReader();
+    reader.onload=()=>{file={mime:picked.type,data:String(reader.result).split(',')[1]};removeFile=false;};
+    reader.onerror=()=>fail(reader.error);
+    reader.readAsDataURL(picked);
+  }
+  const write=(action:string,data:unknown)=>invoke<number>('write_ledger',{action,data});
+  async function submit(event:SubmitEvent){
+    event.preventDefault();if(busy)return;busy=true;error='';
+    let next:number|null=null;
+    try{
+      switch(editor){
+        case 'Reseller':
+          await write('reseller',{...reseller,assignments:Object.entries(assignments).map(([id,p])=>({product:Number(id),price:p.trim()?cents(p):null}))});break;
+        case 'Product':
+          await write('product',{...product,price:cents(product.amount),file,remove_photo:removeFile});break;
+        case 'Expense':
+          await write('expense',{...expense,cents:cents(expense.amount),file,remove_receipt:removeFile});break;
+        case 'New order': {
+          const id=await write('order',{request,reseller:owner,ordered_on:orderDate,items:chosen.map(p=>({product:p.id,qty:quantities[p.id]}))});
+          if(direct)next=id;break;
+        }
+        case 'Mark as sold':
+          if(target)await write('sale',{id:target.id,sold_on:soldOn,fulfilled_on:fulfilled?fulfilledOn:null,payment:paid?{paid_on:paidOn,method,expected:target.total-target.paid}:null});break;
+        case 'Fulfil items':
+          if(target)await write('fulfil',{id:target.id,fulfilled_on:fulfilledOn,items:target.items.filter(i=>(quantities[i.product]||0)>0).map(i=>({product:i.product,qty:quantities[i.product]}))});break;
+        case 'Record payment':
+          await write('payment',{request,reseller:owner,paid_on:paidOn,method,note,lines:Object.entries(amounts).filter(([,n])=>n.trim()).map(([id,n])=>({order_id:Number(id),amount:cents(n)*(refund?-1:1)}))});break;
+        case 'Restore backup':
+          notice='Restored. Safety copy: '+await invoke<string>('restore_backup',{file:restorePath.trim()});photos={};break;
+      }
+      const restored=editor==='Restore backup';close();if(!restored)notice='Saved.';
+      await refresh();if(restored)folder=ledger.settings.backup_folder||'';
+      const order=ledger.orders.find(o=>o.id===next);if(order)sale(order);
+    }catch(e){fail(e);}finally{busy=false;}
+  }
+  async function status(o:Order,value:string){try{await write('status',{id:o.id,status:value});await refresh();}catch(e){fail(e);}}
+  async function backup(now:boolean){
+    if(nasBusy)return;nasBusy=true;error='';notice='';
+    try{
+      if(now)notice='Backup saved to '+await invoke<string>('backup_now');
+      else{await invoke('backup_folder',{folder:folder.trim()});notice='Backup folder saved.';}
+    }catch(e){fail(e);}finally{await refresh().catch(fail);nasBusy=false;}
+  }
+  function download(name:string,blob:Blob){
+    const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),2000);
+  }
+  async function exportCsv(kind:string){try{download(kind+'-'+month+'.csv',new Blob(['\ufeff',await invoke<string>('export_csv',{kind,month})],{type:'text/csv;charset=utf-8'}));}catch(e){fail(e);}}
+  async function receipt(id:number){
+    try{const f=await invoke<Attachment>('attachment',{id});download('receipt-'+id+'.'+f.mime.split('/')[1],new Blob([Uint8Array.from(atob(f.data),c=>c.charCodeAt(0))],{type:f.mime}));}catch(e){fail(e);}
+  }
+  function paymentLabel(o:Order){return o.paid>=o.total?'Paid':o.paid>0?(o.sold_on?'Part-paid':'Deposit'):(o.sold_on?'Unpaid':'No payment');}
+</script>
+
+<div class:dark class="shell">
+  <aside class="sidebar">
+    <div class="brand"><span class="mark">?</span><div>3DPrint <strong>Ledger</strong><small>Workshop accounts</small></div></div>
+    <nav aria-label="Main navigation">
+      {#each pages as p,index}
+        <button class:current={page===p} aria-current={page===p?'page':undefined} onclick={()=>go(p)}><span aria-hidden="true">{icons[index]}</span>{p}</button>
+      {/each}
+    </nav>
+    <div class="local"><i></i> Local ledger</div>
+  </aside>
+  <main>
+    <header class="topbar">
+      <div><h1>{page}</h1>{#if page==='Overview'}<p>Sales, receipts and work in progress.</p>{/if}</div>
+      {#if loaded}
+        <div class="actions">
+          {#if page==='Resellers'}<button class="primary" onclick={()=>editReseller()}>+ Reseller</button>
+          {:else if page==='Products'}<button class="primary purple" onclick={()=>editProduct()}>+ Product</button>
+          {:else if page==='Expenses'}<button class="primary amber" onclick={()=>editExpense()}>+ Expense</button>
+          {:else if page==='Orders'||page==='Overview'}
+            {#if page==='Orders'}<button onclick={()=>payment()}>Record payment</button>{/if}
+            <button class="primary" onclick={()=>newOrder(history??0)}>+ New order</button>
+          {/if}
+        </div>
+      {/if}
+    </header>
+    {#if error&&!editor}<p class="feedback error" role="alert">{error}</p>{/if}
+    {#if notice&&!editor}<p class="feedback" role="status">{notice}</p>{/if}
+    {#if !loaded}<p class="empty">Opening your local ledger.</p>
+    {:else if page==='Overview'||page==='Reports'}
+      <div class="toolbar"><label>Reporting month <input type="month" bind:value={month}></label></div>
+      <section class="metrics" aria-label="Ledger totals">
+        <article class="metric green"><span>Sales</span><strong>{money(sales)}</strong><small>{sold.length} sold orders</small></article>
+        <article class="metric blue"><span>Net receipts</span><strong>{money(receipts)}</strong><small>Payments less refunds</small></article>
+        <article class="metric amber"><span>Expenses</span><strong>{money(costs)}</strong><small>Recorded purchases</small></article>
+        <article class="metric purple"><span>Outstanding</span><strong>{money(outstanding)}</strong><small>All sold orders</small></article>
+      </section>
+      {#if page==='Overview'}
+        <section class="panel">
+          <div class="section-head"><div><h2>Production queue</h2><p>{openOrders.length} open orders</p></div><button onclick={()=>go('Orders')}>All orders</button></div>
+          {#each openOrders.slice(0,8) as o}
+            <div class="line"><div><strong>{o.business}</strong><small>#{o.id} � {o.items.filter(i=>i.qty>i.fulfilled).map(i=>(i.qty-i.fulfilled)+' � '+i.name).join(', ')}</small></div><span class="badge">{o.status}</span></div>
+          {:else}<p class="empty">New orders appear here until they're fulfilled.</p>{/each}
+        </section>
+        {#if !ledger.resellers.length||!ledger.products.length}
+          <section class="panel section-head"><div><h2>Set up your catalogue</h2><p>Add products, then assign them to your resellers.</p></div>
+          <div class="actions"><button onclick={()=>editProduct()}>Add product</button><button onclick={()=>editReseller()}>Add reseller</button></div></section>
+        {/if}
+      {:else}
+        <section class="panel">
+          <div class="section-head"><div><h2>Monthly cash flow</h2><p>Net receipts less recorded expenses</p></div><strong>{money(receipts-costs)}</strong></div>
+          <div class="actions padded"><button onclick={()=>exportCsv('orders')}>Sales CSV</button><button onclick={()=>exportCsv('payments')}>Receipts CSV</button><button onclick={()=>exportCsv('expenses')}>Expenses CSV</button></div>
+        </section>
+      {/if}
+    {:else if page==='Resellers'}
+      <div class="toolbar"><input placeholder="Find a reseller" aria-label="Find a reseller" bind:value={search}></div>
+      <section class="cards">
+        {#each ledger.resellers.filter(r=>(r.business+' '+r.person).toLowerCase().includes(search.toLowerCase())) as r}
+          <article class="panel reseller">
+            <div class="section-head"><div><h2>{r.business}</h2><p>{r.person} � {r.method}</p></div>{#if r.archived}<span class="badge">Archived</span>{/if}</div>
+            <div class="line"><span>Outstanding</span><strong>{money(ledger.orders.filter(o=>o.reseller===r.id&&o.sold_on).reduce((s,o)=>s+o.total-o.paid,0))}</strong></div>
+            <div class="actions padded"><button onclick={()=>editReseller(r)}>Edit</button><button onclick={()=>{go('Orders');history=r.id;}}>History</button>{#if !r.archived}<button class="primary" onclick={()=>newOrder(r.id)}>Order</button>{/if}</div>
+          </article>
+        {:else}<p class="empty">{search?'No matching resellers.':'Add your first reseller and assign products to start taking orders.'}</p>{/each}
+      </section>
+    {:else if page==='Products'}
+      <section class="cards">
+        {#each ledger.products as p}
+          <article class="panel product">
+            {@render photo(p)}
+            <div class="section-head"><div><h2>{p.name}</h2><p>{money(p.price)}{p.archived?' � Archived':''}</p></div><button onclick={()=>editProduct(p)}>Edit</button></div>
+          </article>
+        {:else}<p class="empty">Add a product and upload a photo from your computer.</p>{/each}
+      </section>
+    {:else if page==='Orders'}
+      <div class="toolbar"><input placeholder="Find an order" aria-label="Find an order" bind:value={search}>
+      {#if history!==null}<button onclick={()=>history=null}>Clear filter</button><span>{ledger.resellers.find(r=>r.id===history)?.business}</span>{/if}</div>
+      <section class="panel order-list">
+        {#each ledger.orders.filter(o=>(history===null||o.reseller===history)&&(o.business+' '+o.id+' '+o.items.map(i=>i.name).join(' ')).toLowerCase().includes(search.toLowerCase())) as o (o.id)}
+          <details>
+            <summary><span><strong>{o.business}</strong><small>#{o.id} � {date(o.ordered_on)}{o.sold_on?' � Sold '+date(o.sold_on):''}</small></span><span class="actions"><span class="badge">{o.status}</span><span class="badge" class:green={paymentLabel(o)==='Paid'}>{paymentLabel(o)}</span></span><strong>{money(o.total)}</strong></summary>
+            {#each o.items as i}<div class="line"><span>{i.qty} � {i.name} � {money(i.price)} each</span><small>{i.fulfilled}/{i.qty} fulfilled</small></div>{/each}
+            {#each ledger.payments.filter(p=>p.lines.some(l=>l.order_id===o.id)) as p}
+              <div class="line"><span>{p.amount<0?'Refund':'Payment'} � {date(p.paid_on)} � {p.method}{p.note?' � '+p.note:''}</span><strong>{money(p.lines.find(l=>l.order_id===o.id)?.amount??0)}</strong></div>
+            {/each}
+            <div class="actions padded">
+              {#if o.status!=='Fulfilled'}
+                <select aria-label="Production status" value={o.status} onchange={event=>status(o,event.currentTarget.value)}><option>Ordered</option><option>Printing</option><option>Ready</option></select>
+                <button onclick={()=>fulfil(o)}>Fulfil items</button>
+              {/if}
+              <button onclick={()=>payment(o)}>Payment or refund</button>
+              {#if !o.sold_on}<button class="primary green" onclick={()=>sale(o)}>Mark as sold</button>{/if}
+              <span class="balance">Remaining <strong>{money(o.total-o.paid)}</strong></span>
+            </div>
+          </details>
+        {:else}<p class="empty">No orders to show.</p>{/each}
+      </section>
+    {:else if page==='Expenses'}
+      <section class="panel">
+        {#each [...ledger.expenses].sort((a,b)=>b.spent_on.localeCompare(a.spent_on)||b.id-a.id) as e}
+          <div class="line expense"><div><strong>{e.supplier}</strong><small>{e.category} � {date(e.spent_on)} � {e.method} � Qty {e.quantity}</small></div><strong>{money(e.cents)}</strong><div class="actions">{#if e.receipt}<button onclick={()=>receipt(e.receipt!)}>Receipt</button>{/if}<button onclick={()=>editExpense(e)}>Edit</button></div></div>
+        {:else}<p class="empty">Add filament, parts, electricity or other workshop expenses.</p>{/each}
+      </section>
+    {:else if page==='Printers'}
+      <section class="panel section-head"><div><h2>Printer profiles</h2><p>Printer profiles, batch costing and material estimates are planned for Phase 2.</p></div></section>
+    {:else if page==='Settings'}
+      <section class="panel settings"><h2>Appearance</h2><label class="check"><input type="checkbox" bind:checked={dark} onchange={()=>localStorage.setItem('theme',dark?'dark':'light')}> Dark mode</label></section>
+      <section class="panel settings">
+        <h2>Backups</h2><p>Use an existing NAS folder or mapped drive. The live ledger stays on this PC.</p>
+        <label>Backup folder <input bind:value={folder} placeholder={'\\\\NAS\\Workshop\\Ledger'}></label>
+        <div class="actions"><button disabled={nasBusy} onclick={()=>backup(false)}>Save folder</button><button class="primary" disabled={nasBusy||!ledger.settings.backup_folder} onclick={()=>backup(true)}>{nasBusy?'Working.':'Back up now'}</button></div>
+        <p>Last success � {ledger.settings.backup_success?new Date(ledger.settings.backup_success).toLocaleString('en-IE'):'No backup yet'}</p>
+        {#if ledger.settings.backup_error}<p class="error">{ledger.settings.backup_error}</p>{/if}
+        <p>Runs daily while the ledger is open. An unavailable folder is retried in 15 minutes.</p>
+      </section>
+      <section class="panel settings"><h2>Restore a backup</h2><label>Full path to .ledger file <input bind:value={restorePath}></label><div><button disabled={!restorePath.trim()||nasBusy} onclick={()=>show('Restore backup')}>Review restore</button></div></section>
+    {/if}
+  </main>
+
+  {#snippet photo(p:Product)}
+    {#if p.photo&&photos[p.photo]}<img src={photos[p.photo]} alt={p.name}>{:else}<div class="photo-placeholder" aria-label="No photo">?</div>{/if}
+  {/snippet}
+  {#snippet methodOptions()}{#each methods as m}<option>{m}</option>{/each}{/snippet}
+
+
+  <dialog bind:this={dialog} oncancel={event=>{event.preventDefault();if(!busy)close();}}>
+    <form onsubmit={submit}>
+      <div class="dialog-title"><h2>{editor}</h2><button type="button" aria-label="Close" onclick={close} disabled={busy}>�</button></div>
+      <div class="dialog-content">
+        {#if editor==='Reseller'}
+          <div class="fields">
+            <label>Business <input required bind:value={reseller.business}></label>
+            <label>Contact person <input required bind:value={reseller.person}></label>
+            <label>Preferred payment <select bind:value={reseller.method}>{@render methodOptions()}</select></label>
+            <label>Phone <input type="tel" bind:value={reseller.phone}></label>
+            <label>Email <input type="email" bind:value={reseller.email}></label>
+            <label>Address <input bind:value={reseller.address}></label>
+          </div>
+          <label>Notes <textarea bind:value={reseller.notes}></textarea></label>
+          <fieldset><legend>Assigned products</legend>
+            {#each ledger.products.filter(p=>!p.archived||p.id in assignments) as p}
+              <div class="line assignment">
+                <label class="check"><input type="checkbox" checked={p.id in assignments} onchange={event=>{if(event.currentTarget.checked)assignments[p.id]='';else delete assignments[p.id];}}>{p.name}{p.archived?' (archived)':''}</label>
+                {#if p.id in assignments}<input aria-label={p.name+' agreed price in euro'} inputmode="decimal" placeholder={euro(p.price)} bind:value={assignments[p.id]}>{/if}
+              </div>
+            {:else}<p>Add products to your catalogue first.</p>{/each}
+          </fieldset>
+          {#if reseller.id}<label class="check"><input type="checkbox" bind:checked={reseller.archived}> Archive reseller</label>{/if}
+        {:else if editor==='Product'}
+          <label>Product name <input required bind:value={product.name} placeholder="Post Savings Box"></label>
+          <label>Default price (?) <input required inputmode="decimal" bind:value={product.amount}></label>
+          <label>Product photo <input type="file" accept="image/jpeg,image/png,image/webp" onchange={upload}></label>
+          {#if product.photo}<label class="check"><input type="checkbox" bind:checked={removeFile}> Remove current photo</label>{/if}
+          {#if product.id}<label class="check"><input type="checkbox" bind:checked={product.archived}> Archive product</label>{/if}
+        {:else if editor==='Expense'}
+          <div class="fields">
+            <label>Supplier <input required bind:value={expense.supplier}></label>
+            <label>Category <select bind:value={expense.category}>{#each categories as c}<option>{c}</option>{/each}</select></label>
+            <label>Amount (?) <input required inputmode="decimal" bind:value={expense.amount}></label>
+            <label>Quantity <input required type="number" min="1" step="1" bind:value={expense.quantity}></label>
+            <label>Date <input required type="date" bind:value={expense.spent_on}></label>
+            <label>Method <select bind:value={expense.method}>{@render methodOptions()}</select></label>
+          </div>
+          <label>Receipt photo or PDF <input type="file" accept="image/jpeg,image/png,image/webp,application/pdf" onchange={upload}></label>
+          {#if expense.receipt}<label class="check"><input type="checkbox" bind:checked={removeFile}> Remove current receipt</label>{/if}
+        {:else if editor==='New order'}
+          <div class="fields">
+            <label>Reseller <select bind:value={owner} onchange={()=>quantities={}}><option value={0} disabled>Select a reseller</option>{#each ledger.resellers.filter(r=>!r.archived) as r}<option value={r.id}>{r.business} � {r.person}</option>{/each}</select></label>
+            <label>Order date <input required type="date" bind:value={orderDate}></label>
+          </div>
+          {#if owner}<div><button type="button" disabled={!ledger.orders.some(o=>o.reseller===owner)} onclick={repeat}>Repeat last order</button></div>{/if}
+          <div class="cards">
+            {#each catalogue as p}
+              <article class="panel product">
+                {@render photo(p)}
+                <div class="section-head"><div><strong>{p.name}</strong><p>{money(p.price)}</p></div></div>
+                <div class="stepper">
+                  <button type="button" aria-label={'Remove one '+p.name} onclick={()=>quantities[p.id]=Math.max(0,(quantities[p.id]||0)-1)}>-</button>
+                  <input aria-label={p.name+' quantity'} type="number" min="0" max="100000" step="1" bind:value={quantities[p.id]} placeholder="0">
+                  <button type="button" aria-label={'Add one '+p.name} onclick={()=>quantities[p.id]=Math.min(100000,(quantities[p.id]||0)+1)}>+</button>
+                </div>
+              </article>
+            {:else}<p>{owner?'No active products are assigned to this reseller.':'Select a reseller to see their catalogue.'}</p>{/each}
+          </div>
+          <label class="check"><input type="checkbox" bind:checked={direct}> Continue to sale confirmation</label>
+        {:else if editor==='Mark as sold'&&target}
+          <div class="sale-total"><span>{target.business} � Remaining balance</span><strong>{money(target.total-target.paid)}</strong></div>
+          <div class="fields">
+            <label>Sale date <input required type="date" bind:value={soldOn}></label>
+            {#if fulfilled}<label>Fulfilment date <input required type="date" bind:value={fulfilledOn}></label>{/if}
+          </div>
+          {#if target.status!=='Fulfilled'}<label class="check"><input type="checkbox" bind:checked={fulfilled}> Mark remaining items fulfilled</label>{/if}
+          <label class="check"><input type="checkbox" bind:checked={paid} disabled={target.total===target.paid}> Payment received</label>
+          {#if paid}<div class="fields"><label>Payment date <input required type="date" bind:value={paidOn}></label><label>Method <select bind:value={method}>{@render methodOptions()}</select></label></div>{/if}
+        {:else if editor==='Fulfil items'&&target}
+          <label>Fulfilment date <input required type="date" bind:value={fulfilledOn}></label>
+          {#each target.items.filter(i=>i.qty>i.fulfilled) as i}<label>{i.name} � {i.qty-i.fulfilled} remaining <input type="number" min="0" max={i.qty-i.fulfilled} step="1" bind:value={quantities[i.product]}></label>{/each}
+        {:else if editor==='Record payment'}
+          <div class="fields">
+            <label>Reseller <select value={owner} onchange={event=>payer(Number(event.currentTarget.value))}><option value={0} disabled>Choose reseller</option>{#each ledger.resellers as r}<option value={r.id}>{r.business}</option>{/each}</select></label>
+            <label>Date <input required type="date" bind:value={paidOn}></label>
+            <label>Method <select bind:value={method}>{@render methodOptions()}</select></label>
+          </div>
+          <label class="check"><input type="checkbox" bind:checked={refund} onchange={()=>amounts={}}> Refund or reverse a receipt</label>
+          <label>{refund?'Reason':'Note'} <input required={refund} bind:value={note}></label>
+          <fieldset><legend>Allocate across orders</legend>
+            {#each balances as o}<div class="line assignment"><label for={'allocation-'+o.id}>#{o.id} � {date(o.ordered_on)} � {money(refund?o.paid:o.total-o.paid)}</label><input id={'allocation-'+o.id} aria-label={'Order '+o.id+' allocation in euro'} placeholder="?0.00" inputmode="decimal" bind:value={amounts[o.id]}></div>
+            {:else}<p>{owner?'No eligible order balances.':'Select a reseller to see their orders.'}</p>{/each}
+          </fieldset>
+        {:else if editor==='Restore backup'}
+          <p>Restore the ledger from <strong>{restorePath}</strong>?</p>
+          <p>This replaces the current records and settings. A safety copy is saved first.</p>
+        {/if}
+        {#if error}<p class="feedback error" role="alert">{error}</p>{/if}
+      </div>
+      <div class="dialog-footer">
+        {#if editor==='New order'}<strong>{money(total)}</strong>{/if}
+        <button type="button" onclick={close} disabled={busy}>Cancel</button>
+        <button class="primary" class:green={editor==='Mark as sold'} disabled={busy||(editor==='New order'&&!chosen.length)}>{busy?'Saving.':editor==='Mark as sold'?'Confirm sale':editor==='Restore backup'?'Restore ledger':editor==='New order'?'Save order':'Save'}</button>
+      </div>
+    </form>
+  </dialog>
+</div>
+
