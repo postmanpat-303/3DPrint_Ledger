@@ -201,7 +201,7 @@
         {:else}<p class="empty">{search?'No matching resellers.':'Add your first reseller and assign products to start taking orders.'}</p>{/each}
       </section>
     {:else if page==='Products'}
-      <section class="cards">
+      <section class="cards catalogue">
         {#each ledger.products as p}
           <article class="panel product">
             {@render photo(p)}
@@ -255,7 +255,13 @@
   </main>
 
   {#snippet photo(p:Product)}
-    {#if p.photo&&photos[p.photo]}<img src={photos[p.photo]} alt={p.name}>{:else}<div class="photo-placeholder" aria-label="No photo">?</div>{/if}
+    <div class="product-photo">
+      {#if p.photo&&photos[p.photo]}
+        <img src={photos[p.photo]} alt={p.name}>
+      {:else}
+        <span class="photo-placeholder">No photo</span>
+      {/if}
+    </div>
   {/snippet}
   {#snippet methodOptions()}{#each methods as m}<option>{m}</option>{/each}{/snippet}
 
