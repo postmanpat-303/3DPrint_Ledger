@@ -61,7 +61,11 @@
   }
   function editProduct(p?:Product){product=p?{...p,archived:!!p.archived,amount:euro(p.price)}:blankProduct();file=null;removeFile=false;show('Product');}
   function editExpense(e?:Expense){expense=e?{...e,amount:euro(e.cents)}:blankExpense();file=null;removeFile=false;show('Expense');}
-  function newOrder(id=0){owner=id;quantities={};orderDate=today();request=crypto.randomUUID();direct=false;show('New order');}
+  function newOrder(id=0){
+    const active=ledger.resellers.filter(r=>!r.archived);
+    owner=active.some(r=>r.id===id)?id:active.length===1?active[0].id:0;
+    quantities={};orderDate=today();request=crypto.randomUUID();direct=false;show('New order');
+  }
   function repeat(){
     const last=ledger.orders.find(o=>o.reseller===owner);
     if(last)quantities=Object.fromEntries(last.items.filter(i=>catalogue.some(p=>p.id===i.product)).map(i=>[i.product,i.qty]));
@@ -256,9 +260,9 @@
   {#snippet methodOptions()}{#each methods as m}<option>{m}</option>{/each}{/snippet}
 
 
-  <dialog bind:this={dialog} oncancel={event=>{event.preventDefault();if(!busy)close();}}>
+  <dialog aria-labelledby="editor-title" bind:this={dialog} oncancel={event=>{event.preventDefault();if(!busy)close();}}>
     <form onsubmit={submit}>
-      <div class="dialog-title"><h2>{editor}</h2><button type="button" aria-label="Close" onclick={close} disabled={busy}>�</button></div>
+      <div class="dialog-title"><h2 id="editor-title">{editor}</h2><button type="button" aria-label="Close" onclick={close} disabled={busy}>�</button></div>
       <div class="dialog-content">
         {#if editor==='Reseller'}
           <div class="fields">

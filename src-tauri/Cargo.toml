@@ -18,7 +18,8 @@ csv = "1"
 libsqlite3-sys = { version = "0.30", features = ["bundled"] }
 uuid = { version = "1", features = ["v4"] }
 
-[dev-dependencies]
 tempfile = "3"
+
+[dev-dependencies]
 tokio = { version = "1", features = ["macros"] }
 

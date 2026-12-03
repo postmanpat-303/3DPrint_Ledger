@@ -60,7 +60,10 @@ async fn backup_folder(state: State<'_, Ledger>, folder: String) -> Result<(), S
 
 async fn run_backup(state: &Ledger, automatic: bool) -> store::Result<Option<String>> {
     let _job = state.backup_job.lock().await;
-    let stage = state.directory.join(backup::name());
+    let staging = tempfile::Builder::new()
+        .prefix("backup-")
+        .tempdir_in(&state.directory)?;
+    let stage = staging.path().join(backup::name());
     let today = chrono::Local::now().date_naive().to_string();
     let folder = {
         let _guard = state.operations.lock().await;
