@@ -1,0 +1,3 @@
+# Codex development instructions
+
+Read PROJECT_BRIEF.md before making changes. Implement Phase 1 as a working vertical slice, not a static mockup. Use the specified stack unless a concrete blocker requires a documented alternative. Keep UI simple and reseller-first. Treat sale and payment as separate records with paid-by-default confirmation. Use transactional persistence and tests for money, duplicate payments, delayed payments and backup/restore. Do not include real customer data or secrets. Add .gitignore, migrations, build instructions and automated checks. Work on a feature branch and open a PR; report actual tests and blockers. Do not publish a release or change repository visibility without approval.
