@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { parseGeeetechOrder } from './geeetech.ts';
 import { cents, filamentRates, groupFilament, parseSupplierOrder } from './types.ts';
 
 test('two 1 kg rolls share the final order total', () => {
@@ -35,4 +36,38 @@ test('stock groups material and colour across purchases while retaining each lot
   assert.deepEqual(petg.lots.map(lot=>lot.expense_id),[2,1]);
   assert.equal(groups.length,2);
   assert.deepEqual(lots.map(lot=>lot.expense_id),[1,2,3]);
+});
+
+test('a pasted Geeetech order preserves colours, photos and the exact paid total', () => {
+  const paste = `
+[GEEETECH PETG Metal 3D Printer Filament 1.75mm, 1kg Spool](https://www.geeetech.com/products/green)
+[**Quantity2**](https://www.geeetech.com/products/green)
+&#x20;([image](https://cdn.shopify.com/green.jpg?v=1))
+GEEETECH PETG Metal 3D Printer Filament 1.75mm, 1kg Spool
+Green / EU€10.95/ea
+€21.90
+[GEEETECH PETG 3D Printer Filament 1.75mm, 1kg Spool](https://www.geeetech.com/products/pink)
+[**Quantity1**](https://www.geeetech.com/products/pink)
+&#x20;([image](https://cdn.shopify.com/pink.jpg?v=2))
+GEEETECH PETG 3D Printer Filament 1.75mm, 1kg Spool
+Pink / EU
+€9.95
+### Order totals
+Item
+Value
+Subtotal · 3 items
+€31.85
+Shipping
+€10.95
+**Total**
+EU&#x52;**€42.80**
+`;
+  const order = parseGeeetechOrder(paste);
+  assert.equal(order.total, 4280);
+  assert.deepEqual(order.lines.map(x=>[x.material,x.colour,x.quantity,x.spool_grams,x.cents,x.image]), [
+    ['PETG','Green',2,1000,2943,'https://cdn.shopify.com/green.jpg?v=1'],
+    ['PETG','Pink',1,1000,1337,'https://cdn.shopify.com/pink.jpg?v=2'],
+  ]);
+  assert.equal(parseGeeetechOrder(paste.replace('42.80','42.79')),null);
+  assert.equal(parseGeeetechOrder(paste.replace('Quantity2','Quantity1')),null);
 });

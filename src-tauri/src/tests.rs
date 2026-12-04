@@ -2,6 +2,62 @@ use super::{backup, csv_text, store};
 use serde_json::{json, Value};
 use sqlx::SqlitePool;
 
+#[tokio::test]
+async fn geeetech_import_allocates_shipping_and_adds_to_existing_stock_groups() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = store::open(&dir.path().join("live.sqlite")).await.unwrap();
+    store::mutate(
+        &db,
+        "expense",
+        json!({
+            "category":"Filament","supplier":"Example","spent_on":"2026-12-01",
+            "cents":1000,"quantity":1,"method":"Other","remove_receipt":false,
+            "material":"PETG","colour":"Green","spool_grams":1000
+        }),
+    )
+    .await
+    .unwrap();
+    let purchase = json!({
+        "reference":"EXAMPLE-001","spent_on":"2026-12-02","method":"Other",
+        "subtotal":3185,"shipping":1095,"total":4280,"lines":[
+            {"material":"PETG","colour":"Green","quantity":2,"spool_grams":1000,"merchandise":2190,
+             "image":"https://cdn.shopify.com/green.jpg"},
+            {"material":"PETG","colour":"Pink","quantity":1,"spool_grams":1000,"merchandise":995}
+        ]
+    });
+    let id = store::mutate(&db, "supplier_import", purchase.clone())
+        .await
+        .unwrap();
+    assert!(store::mutate(&db, "supplier_import", purchase.clone())
+        .await
+        .is_err());
+    let mut invalid = purchase;
+    invalid["reference"] = json!("EXAMPLE-002");
+    invalid["lines"][1]["merchandise"] = json!(994);
+    assert!(store::mutate(&db, "supplier_import", invalid)
+        .await
+        .is_err());
+    let state = store::snapshot(&db).await.unwrap();
+    assert_eq!(state["supplier_orders"].as_array().unwrap().len(), 1);
+    assert_eq!(state["supplier_orders"][0]["total"], 4280);
+    let lines = state["expenses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["supplier_order_id"] == id)
+        .collect::<Vec<_>>();
+    assert_eq!(lines[0]["cents"], 2943);
+    assert_eq!(lines[1]["cents"], 1337);
+    assert_eq!(lines[0]["stock_image"], "https://cdn.shopify.com/green.jpg");
+    let green: i64 = sqlx::query_scalar(
+        "SELECT SUM(remaining_grams) FROM filament_stock WHERE material='PETG' AND colour='Green'",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(green, 3000);
+}
+
 async fn fixture(db: &SqlitePool) -> (i64, i64) {
     let product = store::mutate(db, "product", json!({
         "name":"Test print","price":1500,"archived":false,"remove_photo":false,

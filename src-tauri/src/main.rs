@@ -2,6 +2,7 @@
 
 mod backup;
 mod store;
+mod supplier_import;
 #[cfg(test)]
 mod tests;
 

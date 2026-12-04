@@ -4,12 +4,19 @@
   import { invoke } from '@tauri-apps/api/core';
   import { methods,categories,today,money,euro,date,cents,filamentRates,parseSupplierOrder,filamentGrams,filamentKinds,groupFilament } from './types';
   import type { Ledger,Reseller,Product,Order,Expense,Attachment,Method,FilamentKind,FilamentLot } from './types';
+  import { parseGeeetechOrder } from './geeetech';
 
   const pages=['Overview','Resellers','Products','Orders','Expenses','Filament','Printers','Reports','Settings'] as const;
   const lowStockGrams=250;
   type Page=typeof pages[number];
   let page=$state<Page>('Overview');
-  let ledger=$state<Ledger>({resellers:[],products:[],assignments:[],orders:[],payments:[],expenses:[],filament:[],filament_events:[],settings:{}});
+  let ledger=$state<Ledger>({resellers:[],products:[],assignments:[],orders:[],payments:[],expenses:[],supplier_orders:[],filament:[],filament_events:[],settings:{}});
+  let importText=$state('');
+  let importDate=$state('');
+  let importReference=$state('');
+  let importMethod=$state<Method>('Other');
+  const geeetechOrder=$derived(parseGeeetechOrder(importText));
+  const stockImages=$derived(new Map(ledger.expenses.map(e=>[e.id,e.stock_image])));
   let loaded=$state(false), busy=$state(false), nasBusy=$state(false), dark=$state(false);
   let error=$state(''), notice=$state(''), search=$state(''), editor=$state('');
   let month=$state(today().slice(0,7)), folder=$state(''), restorePath=$state('');
@@ -98,6 +105,10 @@
     expense.colour=lot.colour??'';
     expense.spool_grams=lot.spool_grams;
   }
+  function importGeeetech(){
+    importText='';importDate='';importReference='';importMethod='Other';
+    show('Import Geeetech order');
+  }
   function viewFilament(expenseId:number){
     go('Filament');
     filamentPurchase=expenseId;
@@ -170,6 +181,11 @@
           await write('reseller',{...reseller,assignments:Object.entries(assignments).map(([id,p])=>({product:Number(id),price:p.trim()?cents(p):null}))});break;
         case 'Product':
           await write('product',{...product,price:cents(product.amount),file,remove_photo:removeFile});break;
+        case 'Import Geeetech order':
+          if(!geeetechOrder)throw new Error('Paste a complete Geeetech order first.');
+          await write('supplier_import',{...geeetechOrder,reference:importReference,spent_on:importDate,method:importMethod});
+          go('Expenses');
+          break;
         case 'Expense':
           await write('expense',{...expense,cents:cents(expense.amount),file,remove_receipt:removeFile});
           if(page==='Filament'&&expense.id===null){filamentPurchase=null;search='';}
@@ -231,8 +247,8 @@
         <div class="actions">
           {#if page==='Resellers'}<button class="primary" onclick={()=>editReseller()}>+ Reseller</button>
           {:else if page==='Products'}<button class="primary purple" onclick={()=>editProduct()}>+ Product</button>
-          {:else if page==='Expenses'}<button class="primary amber" onclick={()=>editExpense()}>+ Expense</button>
-          {:else if page==='Filament'}<button class="primary amber" onclick={()=>editExpense()}>+ Filament purchase</button>
+          {:else if page==='Expenses'}<button onclick={importGeeetech}>Import Geeetech order</button><button class="primary amber" onclick={()=>editExpense()}>+ Expense</button>
+          {:else if page==='Filament'}<button onclick={importGeeetech}>Import Geeetech order</button><button class="primary amber" onclick={()=>editExpense()}>+ Filament purchase</button>
           {:else if page==='Orders'||page==='Overview'}
             {#if page==='Orders'}<button onclick={()=>payment()}>Record payment</button>{/if}
             <button class="primary" onclick={()=>newOrder(history??0)}>+ New order</button>
@@ -312,6 +328,14 @@
         {:else}<p class="empty">No orders to show.</p>{/each}
       </section>
     {:else if page==='Expenses'}
+      {#if ledger.supplier_orders.length}
+        <section class="panel">
+          <div class="section-head"><h2>Imported supplier orders</h2></div>
+          {#each [...ledger.supplier_orders].reverse() as order (order.id)}
+            <div class="line"><div><strong>{order.supplier}{order.reference?' / '+order.reference:''}</strong><small>{date(order.spent_on)} / {money(order.subtotal)} items + {money(order.shipping)} shipping</small></div><strong>{money(order.total)}</strong></div>
+          {/each}
+        </section>
+      {/if}
       <section class="panel">
         {#each [...ledger.expenses].sort((a,b)=>b.spent_on.localeCompare(a.spent_on)||b.id-a.id) as e}
           {@const rates = filamentRates(e.cents,e.quantity,e.spool_grams)}
@@ -320,6 +344,7 @@
               <strong>{e.supplier}</strong>
               <small>{e.category} / {date(e.spent_on)} / {e.method}</small>
               {#if e.order_total!==null}<small>Linked supplier order{e.order_reference?' '+e.order_reference:''} / {money(e.order_total)}</small>{/if}
+              {#if e.supplier_order_id}<small>Imported order #{e.supplier_order_id} / includes allocated shipping</small>{/if}
               {#if e.category==='Filament' && e.spool_grams}
                 <small>{e.quantity} x {e.spool_grams} g {[e.colour,e.material].filter(Boolean).join(' ')}{rates?' / '+money(rates.perRoll)+' per roll / '+money(rates.perKilo)+' per kg':''}</small>
               {:else}
@@ -330,7 +355,7 @@
             <div class="actions">
               {#if e.category==='Filament' && e.spool_grams}<button onclick={()=>viewFilament(e.id)}>View stock</button>{/if}
               {#if e.receipt}<button onclick={()=>receipt(e.receipt!)}>Receipt</button>{/if}
-              <button onclick={()=>editExpense(e)}>Edit</button>
+              {#if !e.supplier_order_id}<button onclick={()=>editExpense(e)}>Edit</button>{/if}
             </div>
           </div>
         {:else}<p class="empty">Add filament, parts, electricity or other workshop expenses.</p>{/each}
@@ -365,7 +390,10 @@
                 {@const events=filamentActivity.filter(event=>event.expense_id===lot.expense_id).sort((first,second)=>second.used_on.localeCompare(first.used_on)||second.id-first.id)}
                 <div class="filament-lot">
                   <div class="filament-lot-top">
-                    <div><strong>{lot.supplier}</strong><small>{date(lot.spent_on)} / {lot.quantity} x {filamentGrams(lot.spool_grams)} / {money(lot.cents)}{rates?' / '+money(rates.perKilo)+' per kg':''}</small></div>
+                    <div class="import-item">
+                      {#if stockImages.get(lot.expense_id)}<img src={stockImages.get(lot.expense_id)} alt="" referrerpolicy="no-referrer" loading="lazy">{/if}
+                      <div><strong>{lot.supplier}</strong><small>{date(lot.spent_on)} / {lot.quantity} x {filamentGrams(lot.spool_grams)} / {money(lot.cents)}{rates?' / '+money(rates.perKilo)+' per kg':''}</small></div>
+                    </div>
                     <strong>{filamentGrams(lot.remaining_grams)} <small>of {filamentGrams(lot.bought_grams)}</small></strong>
                   </div>
                   <progress aria-label={'Estimated weight remaining for '+lot.supplier+' purchase on '+date(lot.spent_on)} class:low={lot.remaining_grams<=lowStockGrams} max={lot.bought_grams} value={lot.remaining_grams}></progress>
@@ -472,6 +500,28 @@
           <label>Product photo <input type="file" accept="image/jpeg,image/png,image/webp" onchange={upload}></label>
           {#if product.photo}<label class="check"><input type="checkbox" bind:checked={removeFile}> Remove current photo</label>{/if}
           {#if product.id}<label class="check"><input type="checkbox" bind:checked={product.archived}> Archive product</label>{/if}
+        {:else if editor==='Import Geeetech order'}
+          <label>Paste the Geeetech order <textarea rows="7" bind:value={importText}></textarea></label>
+          {#if geeetechOrder}
+            <div class="fields">
+              <label>Purchase date <input required type="date" bind:value={importDate}></label>
+              <label>Order number (optional) <input maxlength="100" bind:value={importReference}></label>
+              <label>Method <select bind:value={importMethod}>{@render methodOptions()}</select></label>
+            </div>
+            {#each geeetechOrder.lines as line}
+              <div class="line">
+                <div class="import-item">
+                  {#if line.image}<img src={line.image} alt="" referrerpolicy="no-referrer">{/if}
+                  <div><strong>{line.colour} {line.material}</strong><small>{line.quantity} x {filamentGrams(line.spool_grams)} / {line.title}</small></div>
+                </div>
+                <strong>{money(line.cents)}</strong>
+              </div>
+            {/each}
+            <div class="sale-total"><span>{money(geeetechOrder.subtotal)} items + {money(geeetechOrder.shipping)} shipping</span><strong>{money(geeetechOrder.total)}</strong></div>
+            <p>Line costs include a proportional share of shipping. Existing stock groups match by material and colour.</p>
+          {:else if importText.trim()}
+            <p role="status">Include the filament links, quantities, colours and the complete EUR order totals.</p>
+          {/if}
         {:else if editor==='Expense'}
           <div class="actions" role="group" aria-label="Supplier shortcuts">
             {#each ['Amazon.ie','Geeetech','AliExpress'] as supplier}
@@ -581,7 +631,7 @@
       <div class="dialog-footer">
         {#if editor==='New order'}<strong>{money(total)}</strong>{/if}
         <button type="button" onclick={close} disabled={busy}>Cancel</button>
-        <button class="primary" class:green={editor==='Mark as sold'} disabled={busy||(editor==='New order'&&!chosen.length)||(editor==='Record filament'&&movementLimit===0)}>{busy?'Saving.':editor==='Mark as sold'?'Confirm sale':editor==='Restore backup'?'Restore ledger':editor==='New order'?'Save order':'Save'}</button>
+        <button class="primary" class:green={editor==='Mark as sold'} disabled={busy||(editor==='New order'&&!chosen.length)||(editor==='Record filament'&&movementLimit===0)||(editor==='Import Geeetech order'&&!geeetechOrder)}>{busy?'Saving.':editor==='Mark as sold'?'Confirm sale':editor==='Restore backup'?'Restore ledger':editor==='New order'?'Save order':editor==='Import Geeetech order'?'Save purchase':'Save'}</button>
       </div>
     </form>
   </dialog>
@@ -591,6 +641,8 @@
   nav button[data-page="Filament"] .nav-dot { background:#f9c178; }
   .filament-metrics { margin-bottom:16px; }
   .filament-groups { display:grid; gap:12px; }
+  .import-item { display:flex; align-items:center; gap:10px; min-width:0; }
+  .import-item img { width:52px; height:52px; object-fit:contain; border-radius:6px; background:var(--chip); }
   .filament-lot { display:grid; gap:8px; padding:12px 16px; border-top:1px solid var(--border); }
   .filament-lot-top { display:flex; flex-wrap:wrap; justify-content:space-between; gap:6px 12px; }
   .filament-lot-top > strong { font-variant-numeric:tabular-nums; }

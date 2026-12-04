@@ -32,20 +32,20 @@ fn required(value: &str) -> Result<&str> {
     }
     Ok(value)
 }
-fn date(value: &str) -> Result<&str> {
+pub(crate) fn date(value: &str) -> Result<&str> {
     let parsed = chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d")?;
     if parsed.to_string() != value || value.len() != 10 {
         return Err("Use a valid calendar date.".into());
     }
     Ok(value)
 }
-fn method(value: &str) -> Result<&str> {
+pub(crate) fn method(value: &str) -> Result<&str> {
     if !METHODS.contains(&value) {
         return Err("Select Cash, Revolut or Other.".into());
     }
     Ok(value)
 }
-fn money(value: i64) -> Result<i64> {
+pub(crate) fn money(value: i64) -> Result<i64> {
     if !(0..=100_000_000).contains(&value) {
         return Err("Enter an amount between ?0 and ?1,000,000.".into());
     }
@@ -492,8 +492,18 @@ pub async fn mutate(db: &SqlitePool, action: &str, data: Value) -> Result<i64> {
                 .bind(event.kind).bind(used_on).bind(event.note.trim())
                 .fetch_one(&mut *tx).await?
         }
+        "supplier_import" => {
+            crate::supplier_import::save(&mut tx, serde_json::from_value(data)?).await?
+        }
         "expense" => {
             let e: Expense = serde_json::from_value(data)?;
+            if let Some(id) = e.id {
+                let imported: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM expenses WHERE id=? AND supplier_order_id IS NOT NULL)")
+                    .bind(id).fetch_one(&mut *tx).await?;
+                if imported {
+                    return Err("This expense is part of an imported supplier order.".into());
+                }
+            }
             let (material, colour, spool_grams) = if e.category == "Filament" {
                 (
                     e.material
@@ -590,7 +600,10 @@ pub async fn snapshot(db: &SqlitePool) -> Result<Value> {
       'payments',json((SELECT json_group_array(json_object('id',id,'reseller',reseller,'paid_on',paid_on,'method',method,'amount',amount,'note',note,
         'lines',json((SELECT json_group_array(json_object('order_id',order_id,'amount',amount)) FROM payment_allocations WHERE payment=p.id)))) FROM payments p)),
       'expenses',json((SELECT json_group_array(json_object('id',id,'category',category,'supplier',supplier,'spent_on',spent_on,
-        'cents',cents,'quantity',quantity,'method',method,'receipt',receipt,'material',material,'colour',colour,'spool_grams',spool_grams,'order_reference',order_reference,'order_total',order_total)) FROM expenses)),
+        'cents',cents,'quantity',quantity,'method',method,'receipt',receipt,'material',material,'colour',colour,'spool_grams',spool_grams,'order_reference',order_reference,'order_total',order_total,
+        'supplier_order_id',supplier_order_id,'stock_image',stock_image)) FROM expenses)),
+      'supplier_orders',json((SELECT json_group_array(json_object('id',id,'supplier',supplier,'reference',reference,
+        'spent_on',spent_on,'subtotal',subtotal,'shipping',shipping,'total',subtotal+shipping)) FROM supplier_orders)),
       'filament',json((SELECT json_group_array(json_object('expense_id',expense_id,'supplier',supplier,'material',material,'colour',colour,'spent_on',spent_on,
         'quantity',quantity,'spool_grams',spool_grams,'cents',cents,'bought_grams',bought_grams,'remaining_grams',remaining_grams))
         FROM (SELECT * FROM filament_stock ORDER BY spent_on,expense_id))),
