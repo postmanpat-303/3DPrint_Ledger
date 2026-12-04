@@ -125,7 +125,7 @@ async fn balance(db: &SqlitePool, id: i64) -> (i64, i64) {
 }
 
 #[tokio::test]
-async fn sale_deducts_exact_weights_across_oldest_lots_of_one_material() {
+async fn sales_leave_stock_alone_and_manual_use_crosses_lots() {
     let dir = tempfile::tempdir().unwrap();
     let db = store::open(&dir.path().join("live.sqlite")).await.unwrap();
     let (reseller, product) = fixture(&db).await;
@@ -150,13 +150,13 @@ async fn sale_deducts_exact_weights_across_oldest_lots_of_one_material() {
             "spent_on":day,"spool_grams":weight,"quantity":1,"cents":1000,"method":"Other","remove_receipt":false
         })
     };
-    let old = store::mutate(&db, "expense", purchase("PETG", "cream", 100, "2026-12-01"))
+    let old = store::mutate(&db, "expense", purchase("PETG", "green", 100, "2026-12-01"))
         .await
         .unwrap();
     let next = store::mutate(
         &db,
         "expense",
-        purchase("PETG", "Cream", 1000, "2026-12-02"),
+        purchase("PETG", "Green", 1000, "2026-12-02"),
     )
     .await
     .unwrap();
@@ -165,34 +165,33 @@ async fn sale_deducts_exact_weights_across_oldest_lots_of_one_material() {
         .unwrap();
     let sale_id = order(&db, reseller, product, "recipe-order").await;
     let sale = json!({"id":sale_id,"sold_on":"2026-12-04","payment":{"paid_on":"2026-12-04","method":"Cash","expected":2210}});
-    assert!(store::mutate(&db, "sale", sale.clone()).await.is_err());
-    assert_eq!(balance(&db, sale_id).await, (2210, 0));
-    let green = store::mutate(
-        &db,
-        "expense",
-        purchase("PETG", "Green", 1000, "2026-12-03"),
-    )
-    .await
-    .unwrap();
     for _ in 0..2 {
         store::mutate(&db, "sale", sale.clone()).await.unwrap();
     }
+    let state = store::snapshot(&db).await.unwrap();
+    assert!(state["filament_events"].as_array().unwrap().is_empty());
+    let use_stock = |grams| json!({"request":"green-usage","lots":[next,old],"grams":grams,"used_on":"2026-12-04"});
+    assert!(store::mutate(&db, "filament_use", use_stock(1200))
+        .await
+        .is_err());
+    let first = store::mutate(&db, "filament_use", use_stock(1000))
+        .await
+        .unwrap();
+    assert_eq!(
+        store::mutate(&db, "filament_use", use_stock(1000))
+            .await
+            .unwrap(),
+        first
+    );
     let left: Vec<(i64, i64)> =
         sqlx::query_as("SELECT expense_id,remaining_cg FROM filament_stock ORDER BY expense_id")
             .fetch_all(&db)
             .await
             .unwrap();
-    assert_eq!(
-        left,
-        vec![(old, 0), (next, 96738), (pla, 100000), (green, 89532)]
-    );
+    assert_eq!(left, vec![(old, 0), (next, 10000), (pla, 100000)]);
     assert_eq!(balance(&db, sale_id).await, (2210, 2210));
     let state = store::snapshot(&db).await.unwrap();
-    assert_eq!(state["filament_events"].as_array().unwrap().len(), 3);
-    assert!(state["filament_events"][0]["note"]
-        .as_str()
-        .unwrap()
-        .starts_with("Sale #"));
+    assert_eq!(state["filament_events"].as_array().unwrap().len(), 2);
 }
 fn payment(reseller: i64, request: &str, lines: Value) -> Value {
     json!({"request":request,"reseller":reseller,"paid_on":"2026-12-04","method":"Cash","note":"Test adjustment","lines":lines})

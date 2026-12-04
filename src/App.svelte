@@ -2,7 +2,7 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
-  import { methods,categories,today,money,euro,date,cents,filamentRates,parseSupplierOrder,filamentGrams,filamentKinds,groupFilament } from './types';
+  import { methods,categories,today,money,euro,date,cents,filamentRates,parseSupplierOrder,filamentGrams,filamentKilograms,filamentKinds,groupFilament } from './types';
   import type { Ledger,Reseller,Product,Order,Expense,Attachment,Method,FilamentKind,FilamentLot,Printer } from './types';
   import { geeetechClipboardHtml,parseGeeetechOrder } from './geeetech';
   import { readSlicedPlate,printElectricity,printDuration,SlicedPlateChoice } from './sliced-file';
@@ -36,7 +36,6 @@
   let sliceChoice=$state('');
   let importedSlice=$state('');
   const slicedMaterials=$derived([...new Set(slicedSlots.map(slot=>slot.material).filter(Boolean))]);
-  let saleMaterials=$state<Record<number,string>>({});
   let importText=$state('');
   let importDate=$state('');
   let importReference=$state('');
@@ -51,6 +50,7 @@
   let reseller=$state(blankReseller()), product=$state(blankProduct()), expense=$state(blankExpense());
   let filamentPurchase=$state<number|null>(null);
   let movement=$state(blankMovement());
+  let stockUse=$state({request:'', lots:[] as number[], label:'', kilos:undefined as number|undefined, used_on:''});
   const filamentStock=$derived(ledger.filament??[]);
   const filamentActivity=$derived(ledger.filament_events??[]);
   const filamentGroups=$derived(groupFilament(filamentStock));
@@ -99,7 +99,7 @@
   function blankPrinter(){return {id:null as number|null,name:'',model:'',printer_url:'',build_volume:'',measured_watts:undefined as number|undefined,purchase:'',wear:'',notes:'',photo:null as number|null};}
   function blankExpense(){return {id:null as number|null,supplier:'',category:'Filament',spent_on:today(),amount:'',quantity:1 as number|undefined,method:'Other' as Method,receipt:null as number|null,material:'PETG',colour:'',spool_grams:1000 as number|undefined,order_reference:'',order_total:null as number|null};}
   function blankMovement(){
-    return {request:'',expense_id:0,grams:undefined as number|undefined,kind:'Used' as FilamentKind,used_on:today(),note:''};
+    return {request:'',expense_id:0,kilos:undefined as number|undefined,kind:'Used' as FilamentKind,used_on:today(),note:''};
   }
   function fail(e:unknown){error=e instanceof Error?e.message:String(e);}
   async function refresh(){
@@ -256,6 +256,11 @@
     movement={...blankMovement(),request:crypto.randomUUID(),expense_id:lot.expense_id,kind};
     show('Record filament');
   }
+  function recordStockUse(group:ReturnType<typeof groupFilament>[number]){
+    stockUse={request:crypto.randomUUID(),lots:group.lots.map(lot=>lot.expense_id),
+      label:group.material+' / '+group.colour,kilos:group.remaining>=1000?1:undefined,used_on:today()};
+    show('Use filament');
+  }
   function stockLabel(remaining:number){
     return remaining===0?'Empty':remaining<=lowStockGrams?'Low stock':'In stock';
   }
@@ -285,7 +290,7 @@
     const last=ledger.orders.find(o=>o.reseller===owner);
     if(last)quantities=Object.fromEntries(last.items.filter(i=>catalogue.some(p=>p.id===i.product)).map(i=>[i.product,i.qty]));
   }
-  function sale(o:Order){target=o;saleMaterials={};soldOn=today();fulfilledOn=today();paidOn=today();paid=o.total>o.paid;fulfilled=o.status!=='Fulfilled';method=o.method;show('Mark as sold');}
+  function sale(o:Order){target=o;soldOn=today();fulfilledOn=today();paidOn=today();paid=o.total>o.paid;fulfilled=o.status!=='Fulfilled';method=o.method;show('Mark as sold');}
   function fulfil(o:Order){target=o;fulfilledOn=today();quantities={};show('Fulfil items');}
   function payer(id:number){owner=id;amounts={};method=ledger.resellers.find(r=>r.id===id)?.method??'Cash';}
   function payment(o?:Order){
@@ -335,13 +340,15 @@
           if(page==='Filament'&&expense.id===null){filamentPurchase=null;search='';}
           break;
         case 'Record filament':
-          await write('filament_event',movement);break;
+          await write('filament_event',{...movement,grams:Math.round((movement.kilos??0)*1000)});break;
+        case 'Use filament':
+          await write('filament_use',{...stockUse,grams:Math.round((stockUse.kilos??0)*1000)});break;
         case 'New order': {
           const id=await write('order',{request,reseller:owner,ordered_on:orderDate,items:chosen.map(p=>({product:p.id,qty:quantities[p.id]}))});
           if(direct)next=id;break;
         }
         case 'Mark as sold':
-          if(target)await write('sale',{id:target.id,sold_on:soldOn,fulfilled_on:fulfilled?fulfilledOn:null,payment:paid?{paid_on:paidOn,method,expected:target.total-target.paid}:null,filament_materials:saleMaterials});break;
+          if(target)await write('sale',{id:target.id,sold_on:soldOn,fulfilled_on:fulfilled?fulfilledOn:null,payment:paid?{paid_on:paidOn,method,expected:target.total-target.paid}:null});break;
         case 'Fulfil items':
           if(target)await write('fulfil',{id:target.id,fulfilled_on:fulfilledOn,items:target.items.filter(i=>(quantities[i.product]||0)>0).map(i=>({product:i.product,qty:quantities[i.product]}))});break;
         case 'Record payment':
@@ -517,9 +524,9 @@
     {:else if page==='Filament'}
       {#if filamentStock.length}
         <section class="metrics filament-metrics" aria-label="Filament stock totals">
-          <article class="metric green"><span>Estimated on hand</span><strong>{filamentGrams(filamentTotal)}</strong></article>
+          <article class="metric green"><span>Estimated on hand</span><strong>{filamentKilograms(filamentTotal)}</strong></article>
           <article class="metric blue"><span>Tracked purchases</span><strong>{filamentStock.length}</strong></article>
-          <article class="metric amber"><span>Low or empty</span><strong>{filamentLow}</strong><small>Material and colour groups at {filamentGrams(lowStockGrams)} or less</small></article>
+          <article class="metric amber"><span>Low or empty</span><strong>{filamentLow}</strong><small>Material and colour groups at {filamentKilograms(lowStockGrams)} or less</small></article>
           <article class="metric"><span>Estimated stock value</span><strong>{money(filamentValue)}</strong><small>At purchase cost</small></article>
         </section>
         <div class="toolbar">
@@ -533,12 +540,14 @@
           {#each visibleFilament as group (group.key)}
             <section class="panel">
               <div class="section-head">
-                <div><h2>{group.material} / {group.colour}</h2><p>{filamentGrams(group.remaining)} estimated remaining</p></div>
+                <div><h2>{group.material} / {group.colour}</h2><p>{filamentKilograms(group.remaining)} estimated remaining</p></div>
                 <div class="actions">
                   <span class="badge" data-tone={filamentTone[stockLabel(group.remaining)]}>{stockLabel(group.remaining)}</span>
+                  <button class="primary purple" disabled={!group.lots.some(lot=>lot.remaining_grams>=1)} onclick={()=>recordStockUse(group)}>Use filament</button>
                   <button onclick={()=>buyFilamentAgain(group.lots[0])}>Buy again</button>
                 </div>
               </div>
+              <details><summary><span>Purchases and activity ({group.lots.length})</span></summary>
               {#each group.lots as lot (lot.expense_id)}
                 {@const rates=filamentRates(lot.cents,lot.quantity,lot.spool_grams)}
                 {@const events=filamentActivity.filter(event=>event.expense_id===lot.expense_id).sort((first,second)=>second.used_on.localeCompare(first.used_on)||second.id-first.id)}
@@ -548,7 +557,7 @@
                       {#if stockImages.get(lot.expense_id)}<img src={stockImages.get(lot.expense_id)} alt="" referrerpolicy="no-referrer" loading="lazy">{/if}
                       <div><strong>{lot.supplier}</strong><small>{date(lot.spent_on)} / {lot.quantity} x {filamentGrams(lot.spool_grams)} / {money(lot.cents)}{rates?' / '+money(rates.perKilo)+' per kg':''}</small></div>
                     </div>
-                    <strong>{filamentGrams(lot.remaining_grams)} <small>of {filamentGrams(lot.bought_grams)}</small></strong>
+                    <strong>{filamentKilograms(lot.remaining_grams)} <small>of {filamentKilograms(lot.bought_grams)}</small></strong>
                   </div>
                   <progress aria-label={'Estimated weight remaining for '+lot.supplier+' purchase on '+date(lot.spent_on)} class:low={lot.remaining_grams<=lowStockGrams} max={lot.bought_grams} value={lot.remaining_grams}></progress>
                   <div class="actions">
@@ -564,7 +573,7 @@
                         {#each events as event (event.id)}
                           <li>
                             <span class="badge" data-tone={movementTone[event.kind]}>{event.kind==='Return'?'Returned to stock':event.kind}</span>
-                            <strong>{filamentGrams(event.grams)}</strong>
+                            <strong>{filamentKilograms(event.grams)}</strong>
                             <span>{date(event.used_on)}</span>
                             {#if event.note}<span>{event.note}</span>{/if}
                           </li>
@@ -574,6 +583,7 @@
                   {/if}
                 </div>
               {/each}
+              </details>
             </section>
           {:else}<p class="empty">No purchases match this filter.</p>{/each}
         </div>
@@ -722,8 +732,10 @@
           <label>Product photo <input type="file" accept="image/jpeg,image/png,image/webp" onchange={upload}></label>
           {#if product.photo}<label class="check"><input type="checkbox" bind:checked={removeFile}> Remove current photo</label>{/if}
           {#if product.id}<label class="check"><input type="checkbox" bind:checked={product.archived}> Archive product</label>{/if}
+          <details>
+          <summary><span>Optional print and costing details</span></summary>
           <fieldset>
-            <legend>Filament per item sold</legend>
+            <legend>Print estimates and filament recipe</legend>
             <label>{readingSlice?'Reading sliced file...':'Import sliced plate'} <input type="file" accept=".gcode,.3mf" disabled={readingSlice} onchange={importSlice}></label>
             {#if importedSlice}<p role="status">Read {importedSlice}{slicedSlots.length?' / review the weights below':''}.</p>{/if}
             {#if sliceChoices.length}
@@ -788,6 +800,7 @@
             </div>
             <p>Use the actual colour names in Filament. The Telefon example includes tower usage. Add the separate black base once weighed.</p>
           </fieldset>
+          </details>
         {:else if editor==='Import Geeetech order'}
           <label>Paste the Geeetech order <textarea rows="7" bind:value={importText} onpaste={pasteGeeetech}></textarea></label>
           {#if geeetechOrder}
@@ -879,15 +892,6 @@
             {#if fulfilled}<label>Fulfilment date <input required type="date" bind:value={fulfilledOn}></label>{/if}
           </div>
           {#if target.status!=='Fulfilled'}<label class="check"><input type="checkbox" bind:checked={fulfilled}> Mark remaining items fulfilled</label>{/if}
-          {#each target.items as item}
-            {@const options=[...new Set(ledger.filament_recipes.filter(line=>line.product_id===item.product).map(line=>line.material))]}
-            {#if options.length>1}
-              <label>Filament for {item.name} ({item.qty} items) <select value={saleMaterials[item.product]??''} onchange={event=>saleMaterials[item.product]=event.currentTarget.value}>
-                <option value="">Automatic matching stock</option>
-                {#each options as material}<option value={material}>{material}</option>{/each}
-              </select></label>
-            {:else if options.length===1}<p>{item.name} uses the {options[0]} stock recipe.</p>{/if}
-          {/each}
           <label class="check"><input type="checkbox" bind:checked={paid} disabled={target.total===target.paid}> Payment received</label>
           {#if paid}<div class="fields"><label>Payment date <input required type="date" bind:value={paidOn}></label><label>Method <select bind:value={method}>{@render methodOptions()}</select></label></div>{/if}
         {:else if editor==='Fulfil items'&&target}
@@ -905,19 +909,23 @@
             {#each balances as o}<div class="line assignment"><label for={'allocation-'+o.id}>#{o.id} � {date(o.ordered_on)} � {money(refund?o.paid:o.total-o.paid)}</label><input id={'allocation-'+o.id} aria-label={'Order '+o.id+' allocation in euro'} placeholder="?0.00" inputmode="decimal" bind:value={amounts[o.id]}></div>
             {:else}<p>{owner?'No eligible order balances.':'Select a reseller to see their orders.'}</p>{/each}
           </fieldset>
+        {:else if editor==='Use filament'}
+          <h3>{stockUse.label}</h3>
+          <label>Weight used (kg) <input required type="number" min="0.001" step="0.001" bind:value={stockUse.kilos}></label>
+          <label>Date <input required type="date" bind:value={stockUse.used_on}></label>
         {:else if editor==='Record filament'&&movementLot}
           <div>
             <strong>{[movementLot.colour,movementLot.material].filter(Boolean).join(' ')||'Filament'}</strong>
-            <p>{movementLot.supplier} / {date(movementLot.spent_on)} / {filamentGrams(movementLot.remaining_grams)} estimated remaining</p>
+            <p>{movementLot.supplier} / {date(movementLot.spent_on)} / {filamentKilograms(movementLot.remaining_grams)} estimated remaining</p>
           </div>
           <div class="fields">
             <label>Activity <select bind:value={movement.kind}>
               {#each filamentKinds as kind}<option value={kind}>{kind==='Used'?'Used in a print':kind==='Waste'?'Waste':'Return to stock'}</option>{/each}
             </select></label>
             <label>Date <input required type="date" min={movementLot.spent_on} bind:value={movement.used_on}></label>
-            <label>Weight (g) <input required type="number" min="1" max={movementLimit||undefined} step="1" bind:value={movement.grams}></label>
+            <label>Weight (kg) <input required type="number" min="0.001" max={movementLimit?movementLimit/1000:undefined} step="0.001" bind:value={movement.kilos}></label>
           </div>
-          <p>{movement.kind==='Return'?'Maximum return':'Available to record'} {filamentGrams(movementLimit)}.</p>
+          <p>{movement.kind==='Return'?'Maximum return':'Available to record'} {filamentKilograms(movementLimit)}.</p>
           <label>{movement.kind==='Return'?'Reason for return':'Note (optional)'} <input required={movement.kind==='Return'} bind:value={movement.note} maxlength="250"></label>
         {:else if editor==='Restore backup'}
           <p>Restore the ledger from <strong>{restorePath}</strong>?</p>

@@ -124,8 +124,6 @@ struct Sale {
     sold_on: String,
     fulfilled_on: Option<String>,
     payment: Option<SalePayment>,
-    #[serde(default)]
-    filament_materials: std::collections::BTreeMap<i64, String>,
 }
 #[derive(Deserialize)]
 struct SalePayment {
@@ -487,8 +485,6 @@ pub async fn mutate(db: &SqlitePool, action: &str, data: Value) -> Result<i64> {
             if sold.is_some() {
                 return Ok(s.id);
             }
-            crate::filament_recipe::deduct(&mut tx, s.id, date(&s.sold_on)?, &s.filament_materials)
-                .await?;
             sqlx::query("UPDATE orders SET sold_on=? WHERE id=?")
                 .bind(date(&s.sold_on)?)
                 .bind(s.id)
@@ -540,6 +536,75 @@ pub async fn mutate(db: &SqlitePool, action: &str, data: Value) -> Result<i64> {
                 return Err("Invalid payment reference.".into());
             }
             allocate(&mut tx, p).await?
+        }
+        "filament_use" => {
+            let request = format!(
+                "group:{}",
+                required(data["request"].as_str().unwrap_or_default())?
+            );
+            if let Some(id) = sqlx::query_scalar("SELECT id FROM filament_events WHERE request=?")
+                .bind(&request)
+                .fetch_optional(&mut *tx)
+                .await?
+            {
+                return Ok(id);
+            }
+            let mut grams = data["grams"]
+                .as_i64()
+                .filter(|g| (1..=1_000_000_000).contains(g))
+                .ok_or("Enter a positive weight in kilograms.")?;
+            let used_on = date(data["used_on"].as_str().unwrap_or_default())?;
+            let ids: Vec<i64> = serde_json::from_value(data["lots"].clone())?;
+            let lots: Vec<(i64, i64, Option<String>, Option<String>)> = sqlx::query_as(
+                "SELECT expense_id,remaining_cg/100,material,colour FROM filament_stock
+                 WHERE expense_id IN (SELECT value FROM json_each(?)) AND spent_on<=?
+                   AND remaining_cg>=100 ORDER BY spent_on,expense_id",
+            )
+            .bind(serde_json::to_string(&ids)?)
+            .bind(used_on)
+            .fetch_all(&mut *tx)
+            .await?;
+            let mut first = None;
+            let mut group = None;
+            for (lot, available, material, colour) in lots {
+                if grams == 0 {
+                    break;
+                }
+                let key = (
+                    material.unwrap_or_default().trim().to_lowercase(),
+                    colour.unwrap_or_default().trim().to_lowercase(),
+                );
+                if let Some(group) = &group {
+                    if group != &key {
+                        return Err("Choose stock of one material and colour.".into());
+                    }
+                } else {
+                    group = Some(key);
+                }
+                let used = grams.min(available);
+                let part = if first.is_none() {
+                    request.clone()
+                } else {
+                    format!("{request}:{lot}")
+                };
+                let id = sqlx::query(
+                    "INSERT INTO filament_events(request,expense_id,grams,kind,used_on,note)
+                     VALUES(?,?,?,'Used',?,'')",
+                )
+                .bind(part)
+                .bind(lot)
+                .bind(used)
+                .bind(used_on)
+                .execute(&mut *tx)
+                .await?
+                .last_insert_rowid();
+                first.get_or_insert(id);
+                grams -= used;
+            }
+            if grams != 0 {
+                return Err("There is not enough matching filament in stock on that date.".into());
+            }
+            first.ok_or("Choose a filament stock group.")?
         }
         "filament_event" => {
             let event: FilamentEvent = serde_json::from_value(data)?;

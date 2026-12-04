@@ -40,6 +40,8 @@ export function filamentRates(total:number, rolls:number|undefined, grams:number
 
 const wholeNumber = new Intl.NumberFormat('en-IE',{maximumFractionDigits:2});
 export const filamentGrams = (grams:number) => wholeNumber.format(grams)+' g';
+const stockWeight = new Intl.NumberFormat('en-IE',{maximumFractionDigits:3});
+export const filamentKilograms = (grams:number) => stockWeight.format(grams/1000)+' kg';
 
 export function groupFilament(lots:FilamentLot[]) {
   const groups = new Map<string,{material:string;colour:string;bought:number;remaining:number;lots:FilamentLot[]}>();
