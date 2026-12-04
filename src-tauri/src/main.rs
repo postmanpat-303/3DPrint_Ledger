@@ -2,6 +2,7 @@
 
 mod backup;
 mod filament_recipe;
+mod printers;
 mod store;
 mod supplier_import;
 #[cfg(test)]
@@ -227,6 +228,7 @@ fn main() {
             read_ledger,
             write_ledger,
             attachment,
+            printers::printer_preview,
             backup_folder,
             backup_now,
             restore_backup,

@@ -37,11 +37,17 @@ In Expenses, choose Filament and select Amazon.ie, Geeetech or AliExpress, or en
 
 ## Estimated filament stock
 
+The product recipe editor can read a local .gcode file or a .gcode.3mf archive containing one sliced plate. It reads per-slot gram estimates when the slicer includes them and shows the material and swatch when present. Enter the number of identical items on the plate and map each slot to an inventory colour before saving the recipe. A separate base needs a separate measurement if it was sliced on another plate.
+
 In **Products**, edit a product and add a filament recipe with decimal grams per item. PETG and PLA recipes are configured separately. The Telefon example includes the slicer's tower totals. Confirm the slot colours against your stock names and add the separate black base once weighed. On **Mark as sold**, choose the material actually used or let the app select a complete recipe from stock. Each order line uses one material, drawing from oldest matching lots first and continuing onto the next lot as needed. Insufficient stock keeps the sale open. Sales already marked sold are unaffected. Automatic usage appears in stock history with the sale number.
 
 Use **Import Geeetech order** in Expenses or Filament to paste a complete order. Review the parsed colours, quantities and final EUR total, fill in the purchase date, and save. The import records one supplier order and allocates its shipping across filament lines in proportion to their merchandise cost, rounded to the cent. Each line adds a purchase lot to the matching material and colour group. Available Shopify photo links are kept with the lots and display when online.
 
 Filament expenses with a roll weight appear in **Filament**. Purchases add their roll count multiplied by the net filament weight per roll. Log whole grams used for prints or lost as waste, and use **Return** with a reason when correcting an earlier deduction. These movements change estimated stock without adding expenses. Use **Buy again** to start a new expense with the supplier, roll count, material, colour and roll weight from the latest visible purchase. Enter the new final total and save when ready. Retain the purchase if it has activity. Add a weight to an older filament expense to start tracking that purchase.
+
+## Workshop printers
+
+Use **Add my five printers** to create separate profiles for the two Snapmaker U1s, Bambu Lab P2S and A1 mini, and Anycubic Kobra X. Paste a supported manufacturer's HTTPS product page into a printer and choose **Get name and photo** to preview its metadata. Saved photos are available offline. You can also enter details and attach a photo manually. Average power is a measured value you enter.
 
 ## Storage and scope
 

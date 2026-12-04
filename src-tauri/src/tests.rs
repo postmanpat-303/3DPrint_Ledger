@@ -3,6 +3,41 @@ use serde_json::{json, Value};
 use sqlx::SqlitePool;
 
 #[tokio::test]
+async fn printer_fleet_is_idempotent_and_profiles_store_measured_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = store::open(&dir.path().join("live.sqlite")).await.unwrap();
+    for _ in 0..2 {
+        store::mutate(&db, "printer_fleet", json!({}))
+            .await
+            .unwrap();
+    }
+    let state = store::snapshot(&db).await.unwrap();
+    let printers = state["printers"].as_array().unwrap();
+    assert_eq!(printers.len(), 5);
+    assert_eq!(
+        printers
+            .iter()
+            .filter(|p| p["model"] == "Snapmaker U1")
+            .count(),
+        2
+    );
+    assert!(printers.iter().all(|p| p["measured_watts"].is_null()));
+    let id = store::mutate(&db, "printer", json!({
+        "name":"Test printer","model":"Test machine","printer_url":"","build_volume":"200 x 200 x 200",
+        "measured_watts":95,"purchase_cents":20000,"wear_cents":10,"notes":"Test maintenance","remove_photo":false
+    })).await.unwrap();
+    let state = store::snapshot(&db).await.unwrap();
+    let machine = state["printers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == id)
+        .unwrap();
+    assert_eq!(machine["measured_watts"], 95);
+    assert_eq!(machine["purchase_cents"], 20000);
+}
+
+#[tokio::test]
 async fn geeetech_import_allocates_shipping_and_adds_to_existing_stock_groups() {
     let dir = tempfile::tempdir().unwrap();
     let db = store::open(&dir.path().join("live.sqlite")).await.unwrap();

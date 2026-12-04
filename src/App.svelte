@@ -3,18 +3,26 @@
   import { onMount, tick } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { methods,categories,today,money,euro,date,cents,filamentRates,parseSupplierOrder,filamentGrams,filamentKinds,groupFilament } from './types';
-  import type { Ledger,Reseller,Product,Order,Expense,Attachment,Method,FilamentKind,FilamentLot } from './types';
+  import type { Ledger,Reseller,Product,Order,Expense,Attachment,Method,FilamentKind,FilamentLot,Printer } from './types';
   import { geeetechClipboardHtml,parseGeeetechOrder } from './geeetech';
+  import { readSlicedFile } from './sliced-file';
 
   const pages=['Overview','Resellers','Products','Orders','Expenses','Filament','Printers','Reports','Settings'] as const;
   const lowStockGrams=250;
   type Page=typeof pages[number];
   let page=$state<Page>('Overview');
-  let ledger=$state<Ledger>({resellers:[],products:[],assignments:[],orders:[],payments:[],expenses:[],supplier_orders:[],filament:[],filament_events:[],filament_recipes:[],settings:{}});
+  let ledger=$state<Ledger>({resellers:[],products:[],assignments:[],orders:[],payments:[],expenses:[],supplier_orders:[],filament:[],filament_events:[],filament_recipes:[],printers:[],settings:{}});
+  let printer=$state(blankPrinter());
+  let fetchingPrinter=$state(false);
+  let printerPreviewNotice=$state('');
   const recipeMaterials=['PETG','PLA'] as const;
   type RecipeMaterial=typeof recipeMaterials[number];
   let recipeMaterial=$state<RecipeMaterial>('PETG');
   let recipeDraft=$state<{material:RecipeMaterial;colour:string;grams:string;slot?:number}[]>([]);
+  let slicedSlots=$state<Awaited<ReturnType<typeof readSlicedFile>>>([]);
+  let slicedCount=$state<number|undefined>(1);
+  let readingSlice=$state(false);
+  const slicedMaterials=$derived([...new Set(slicedSlots.map(slot=>slot.material).filter(Boolean))]);
   let saleMaterials=$state<Record<number,string>>({});
   let importText=$state('');
   let importDate=$state('');
@@ -75,6 +83,7 @@
   const total=$derived(chosen.reduce((sum,p)=>sum+(quantities[p.id]||0)*p.price,0));
   function blankReseller(){return {id:null as number|null,business:'',person:'',address:'',email:'',phone:'',notes:'',archived:false,method:'Cash' as Method};}
   function blankProduct(){return {id:null as number|null,name:'',amount:'',archived:false,photo:null as number|null};}
+  function blankPrinter(){return {id:null as number|null,name:'',model:'',printer_url:'',build_volume:'',measured_watts:undefined as number|undefined,purchase:'',wear:'',notes:'',photo:null as number|null};}
   function blankExpense(){return {id:null as number|null,supplier:'',category:'Filament',spent_on:today(),amount:'',quantity:1 as number|undefined,method:'Other' as Method,receipt:null as number|null,material:'PETG',colour:'',spool_grams:1000 as number|undefined,order_reference:'',order_total:null as number|null};}
   function blankMovement(){
     return {request:'',expense_id:0,grams:undefined as number|undefined,kind:'Used' as FilamentKind,used_on:today(),note:''};
@@ -82,7 +91,8 @@
   function fail(e:unknown){error=e instanceof Error?e.message:String(e);}
   async function refresh(){
     ledger=await invoke<Ledger>('read_ledger');
-    await Promise.all(ledger.products.flatMap(p=>p.photo===null||photos[p.photo]?[]:[p.photo]).map(async id=>{
+    const needed=new Set([...ledger.products,...ledger.printers].flatMap(p=>p.photo===null||photos[p.photo]?[]:[p.photo]));
+    await Promise.all([...needed].map(async id=>{
       try {const f=await invoke<Attachment>('attachment',{id});photos[id]='data:'+f.mime+';base64,'+f.data;}catch(e){fail(e);}
     }));
   }
@@ -105,7 +115,32 @@
     recipeDraft=ledger.filament_recipes.filter(line=>line.product_id===p?.id)
       .map(line=>({material:line.material,colour:line.colour,grams:String(line.centigrams/100)}));
     recipeMaterial=recipeDraft[0]?.material??'PETG';
+    slicedSlots=[];slicedCount=1;
     file=null;removeFile=false;show('Product');
+  }
+  function editPrinter(p?:Printer){
+    printer=p?{...p,measured_watts:p.measured_watts??undefined,purchase:p.purchase_cents===null?'':euro(p.purchase_cents),wear:p.wear_cents===null?'':euro(p.wear_cents)}:blankPrinter();
+    file=null;removeFile=false;printerPreviewNotice='';show('Printer');
+  }
+  async function fetchPrinter(){
+    if(fetchingPrinter)return;
+    fetchingPrinter=true;error='';printerPreviewNotice='';
+    const link=printer.printer_url.trim();
+    try {
+      const preview=await invoke<{title:string;image:Attachment|null}>('printer_preview',{link});
+      if(editor!=='Printer'||printer.printer_url.trim()!==link)return;
+      if(!printer.model)printer.model=preview.title;
+      if(!printer.name)printer.name=printer.model;
+      if(preview.image){file=preview.image;removeFile=false;}
+      printerPreviewNotice=preview.image?'Product photo ready to save.':'Product name loaded. You can add a photo below.';
+    } catch(e){if(editor==='Printer')fail(e);}
+    finally{fetchingPrinter=false;}
+  }
+  async function addFleet(){
+    if(busy)return;
+    busy=true;error='';
+    try{await write('printer_fleet',{});await refresh();notice='Workshop printers added.';}
+    catch(e){fail(e);}finally{busy=false;}
   }
   function loadTelefonRecipe(){
     const material=recipeMaterial;
@@ -115,6 +150,31 @@
       {material,colour:'Green',grams:'52.34',slot:3},
       {material,colour:'Grey',grams:'32.91',slot:4}
     );
+  }
+  async function importSlice(event:Event){
+    const input=event.currentTarget as HTMLInputElement;
+    const picked=input.files?.[0];
+    if(!picked||readingSlice)return;
+    readingSlice=true;slicedSlots=[];error='';
+    try {
+      const slots=await readSlicedFile(picked);
+      if(editor!=='Product')return;
+      slicedSlots=slots;slicedCount=1;
+      const materials=[...new Set(slots.map(slot=>slot.material).filter(Boolean))];
+      if(materials.length===1&&(materials[0]==='PETG'||materials[0]==='PLA'))recipeMaterial=materials[0];
+    }catch(e){if(editor==='Product')fail(e);}
+    finally{readingSlice=false;input.value='';}
+  }
+  function useSlice(){
+    if(!slicedCount||!Number.isInteger(slicedCount)||slicedCount<1)return;
+    if(slicedMaterials.length>1||slicedMaterials.some(material=>material!==recipeMaterial))return;
+    const previous=recipeDraft.filter(line=>line.material===recipeMaterial);
+    if(previous.length&&!window.confirm('Replace the current '+recipeMaterial+' recipe with the sliced weights?'))return;
+    const count=slicedCount;
+    recipeDraft=[...recipeDraft.filter(line=>line.material!==recipeMaterial),...slicedSlots.map(slot=>({
+      material:recipeMaterial,colour:'',grams:(slot.grams/count).toFixed(2),slot:slot.slot
+    }))];
+    slicedSlots=[];
   }
   function recipeForSave(){
     const weights=new Map<string,{material:RecipeMaterial;colour:string;centigrams:number}>();
@@ -225,6 +285,8 @@
           await write('reseller',{...reseller,assignments:Object.entries(assignments).map(([id,p])=>({product:Number(id),price:p.trim()?cents(p):null}))});break;
         case 'Product':
           await write('product',{...product,price:cents(product.amount),file,remove_photo:removeFile,recipes:recipeForSave()});break;
+        case 'Printer':
+          await write('printer',{...printer,purchase_cents:printer.purchase.trim()?cents(printer.purchase):null,wear_cents:printer.wear.trim()?cents(printer.wear):null,file,remove_photo:removeFile});break;
         case 'Import Geeetech order':
           if(!geeetechOrder)throw new Error('Paste a complete Geeetech order first.');
           await write('supplier_import',{...geeetechOrder,reference:importReference,spent_on:importDate,method:importMethod});
@@ -291,6 +353,7 @@
         <div class="actions">
           {#if page==='Resellers'}<button class="primary" onclick={()=>editReseller()}>+ Reseller</button>
           {:else if page==='Products'}<button class="primary purple" onclick={()=>editProduct()}>+ Product</button>
+          {:else if page==='Printers'}<button class="primary purple" onclick={()=>editPrinter()}>+ Add printer</button>
           {:else if page==='Expenses'}<button onclick={importGeeetech}>Import Geeetech order</button><button class="primary amber" onclick={()=>editExpense()}>+ Expense</button>
           {:else if page==='Filament'}<button onclick={importGeeetech}>Import Geeetech order</button><button class="primary amber" onclick={()=>editExpense()}>+ Filament purchase</button>
           {:else if page==='Orders'||page==='Overview'}
@@ -488,7 +551,32 @@
         </section>
       {/if}
     {:else if page==='Printers'}
-      <section class="panel section-head"><div><h2>Printer profiles</h2><p>Printer profiles, batch costing and material estimates are planned for Phase 2.</p></div></section>
+      {#if !ledger.printers.length}
+        <section class="panel section-head">
+          <div><h2>Add your workshop printers</h2><p>Two Snapmaker U1s, Bambu Lab P2S and A1 mini, and Anycubic Kobra X.</p></div>
+          <button onclick={addFleet} disabled={busy}>Add my five printers</button>
+        </section>
+      {:else}
+        <div class="cards catalogue">
+          {#each ledger.printers as p (p.id)}
+            <section class="product panel">
+              <div class="product-photo">
+                {#if p.photo&&photos[p.photo]}<img src={photos[p.photo]} alt={p.model}>{:else}<span class="photo-placeholder">Add a printer photo</span>{/if}
+              </div>
+              <div class="section-head">
+                <div><h2>{p.name}</h2><p>{p.model}</p>
+                  {#if p.build_volume}<small>Build volume {p.build_volume}</small>{/if}
+                  {#if p.measured_watts}<small>Measured average {p.measured_watts} W</small>{/if}
+                </div>
+                <div class="actions">
+                  {#if !p.photo&&p.printer_url}<button onclick={()=>{editPrinter(p);fetchPrinter();}}>Get photo</button>{/if}
+                  <button onclick={()=>editPrinter(p)}>Edit</button>
+                </div>
+              </div>
+            </section>
+          {/each}
+        </div>
+      {/if}
     {:else if page==='Settings'}
       <section class="panel settings"><h2>Appearance</h2><label class="check"><input type="checkbox" bind:checked={dark} onchange={()=>localStorage.setItem('theme',dark?'dark':'light')}> Dark mode</label></section>
       <section class="panel settings">
@@ -538,6 +626,22 @@
             {:else}<p>Add products to your catalogue first.</p>{/each}
           </fieldset>
           {#if reseller.id}<label class="check"><input type="checkbox" bind:checked={reseller.archived}> Archive reseller</label>{/if}
+        {:else if editor==='Printer'}
+          <label>Product link <input type="url" bind:value={printer.printer_url} placeholder="Manufacturer product page"></label>
+          <div class="actions"><button type="button" disabled={fetchingPrinter||!printer.printer_url.trim()} onclick={fetchPrinter}>{fetchingPrinter?'Loading preview...':'Get name and photo'}</button></div>
+          {#if printerPreviewNotice}<p role="status">{printerPreviewNotice}</p>{/if}
+          <div class="fields">
+            <label>Printer name <input required bind:value={printer.name} placeholder="Snapmaker U1 #1"></label>
+            <label>Model <input required bind:value={printer.model}></label>
+            <label>Build volume (mm) <input bind:value={printer.build_volume} placeholder="Width x depth x height"></label>
+            <label>Measured average power (W) <input type="number" min="1" max="100000" step="1" bind:value={printer.measured_watts}></label>
+            <label>Purchase cost (EUR) <input inputmode="decimal" bind:value={printer.purchase}></label>
+            <label>Hourly wear (EUR) <input inputmode="decimal" bind:value={printer.wear}></label>
+          </div>
+          <label>Maintenance notes <textarea bind:value={printer.notes}></textarea></label>
+          {#if file&&!removeFile}<div class="import-item"><img src={'data:'+file.mime+';base64,'+file.data} alt="Selected printer"></div>{/if}
+          <label>Printer photo <input type="file" accept="image/jpeg,image/png,image/webp" onchange={upload}></label>
+          {#if printer.photo}<label class="check"><input type="checkbox" bind:checked={removeFile}> Remove current photo</label>{/if}
         {:else if editor==='Product'}
           <label>Product name <input required bind:value={product.name} placeholder="Post Savings Box"></label>
           <label>Default price (?) <input required inputmode="decimal" bind:value={product.amount}></label>
@@ -546,6 +650,23 @@
           {#if product.id}<label class="check"><input type="checkbox" bind:checked={product.archived}> Archive product</label>{/if}
           <fieldset>
             <legend>Filament per item sold</legend>
+            <label>{readingSlice?'Reading sliced file...':'Import sliced plate'} <input type="file" accept=".gcode,.3mf" disabled={readingSlice} onchange={importSlice}></label>
+            {#if slicedSlots.length}
+              <div class="line"><strong>Sliced plate weights</strong><label>Identical items on plate <input type="number" min="1" step="1" bind:value={slicedCount}></label></div>
+              {#each slicedSlots as slot (slot.slot)}
+                <div class="line">
+                  <span>{#if slot.swatch}<i class="slice-swatch" style:background={slot.swatch}></i>{/if} Slot {slot.slot}{slot.material?' / '+slot.material:''}</span>
+                  <strong>{filamentGrams(slot.grams)}</strong>
+                </div>
+              {/each}
+              {#if slicedMaterials.length>1}
+                <p>Mixed materials detected. This product recipe uses one material per print.</p>
+              {:else if slicedMaterials.some(material=>material!==recipeMaterial)}
+                <p>Select the matching PETG or PLA recipe to use these weights.</p>
+              {/if}
+              <button type="button" disabled={!slicedCount||!Number.isInteger(slicedCount)||slicedCount<1||slicedMaterials.length>1||slicedMaterials.some(material=>material!==recipeMaterial)} onclick={useSlice}>Use these weights for {recipeMaterial}</button>
+              <p>Use a plate of identical items. Give each slot the matching stock colour before saving.</p>
+            {/if}
             <label>Recipe material <select bind:value={recipeMaterial}>{#each recipeMaterials as material}<option>{material}</option>{/each}</select></label>
             {#each recipeDraft as line,index}
               {#if line.material===recipeMaterial}
@@ -662,12 +783,12 @@
           {#if target.status!=='Fulfilled'}<label class="check"><input type="checkbox" bind:checked={fulfilled}> Mark remaining items fulfilled</label>{/if}
           {#each target.items as item}
             {@const options=[...new Set(ledger.filament_recipes.filter(line=>line.product_id===item.product).map(line=>line.material))]}
-            {#if options.length}
+            {#if options.length>1}
               <label>Filament for {item.name} ({item.qty} items) <select value={saleMaterials[item.product]??''} onchange={event=>saleMaterials[item.product]=event.currentTarget.value}>
                 <option value="">Automatic matching stock</option>
                 {#each options as material}<option value={material}>{material}</option>{/each}
               </select></label>
-            {/if}
+            {:else if options.length===1}<p>{item.name} uses the {options[0]} stock recipe.</p>{/if}
           {/each}
           <label class="check"><input type="checkbox" bind:checked={paid} disabled={target.total===target.paid}> Payment received</label>
           {#if paid}<div class="fields"><label>Payment date <input required type="date" bind:value={paidOn}></label><label>Method <select bind:value={method}>{@render methodOptions()}</select></label></div>{/if}
@@ -722,6 +843,7 @@
   .import-item { display:flex; align-items:center; gap:10px; min-width:0; }
   .import-item img { width:52px; height:52px; object-fit:contain; border-radius:6px; background:var(--chip); }
   .recipe-line { align-items:end; }
+  .slice-swatch { display:inline-block; width:12px; height:12px; border:1px solid var(--muted); vertical-align:middle; }
   .recipe-line label { flex:1; min-width:0; }
   .filament-lot { display:grid; gap:8px; padding:12px 16px; border-top:1px solid var(--border); }
   .filament-lot-top { display:flex; flex-wrap:wrap; justify-content:space-between; gap:6px 12px; }

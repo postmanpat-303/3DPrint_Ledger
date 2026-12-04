@@ -1,7 +1,26 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseGeeetechOrder } from './geeetech.ts';
+import { readSlicedFile, readSlicedFilament } from './sliced-file.ts';
+import { strToU8, zipSync } from 'fflate';
 import { cents, filamentRates, groupFilament, parseSupplierOrder } from './types.ts';
+
+test('sliced plate metadata preserves slot alignment and decimal grams', () => {
+  const slots=readSlicedFilament('; total filament used [g] = 118.65\n; filament used [g] = 66.31, 0, 52.34\n; filament_type = PETG;PLA;PETG\n; filament_colour = #EFE4BF;#FFFFFF;#008800');
+  assert.deepEqual(slots,[
+    {slot:1,grams:66.31,material:'PETG',swatch:'#EFE4BF'},
+    {slot:3,grams:52.34,material:'PETG',swatch:'#008800'},
+  ]);
+  assert.throws(()=>readSlicedFilament('; total filament used [g] = 118.65'));
+});
+
+test('one sliced plate is read from a 3MF archive and unsliced or multi-plate exports are refused', async () => {
+  const plate = strToU8('; filament used [g] = 9.02\n; filament_type = PLA');
+  const archive = (entries) => new File([zipSync(entries)],'test.gcode.3mf');
+  assert.equal((await readSlicedFile(archive({'Metadata/plate_1.gcode':plate})))[0].grams,9.02);
+  await assert.rejects(readSlicedFile(archive({'3D/3dmodel.model':strToU8('model')})),/one sliced plate/i);
+  await assert.rejects(readSlicedFile(archive({'Metadata/plate_1.gcode':plate,'Metadata/plate_2.gcode':plate})),/one sliced plate/i);
+});
 
 test('two 1 kg rolls share the final order total', () => {
   assert.deepEqual(filamentRates(cents('25.46'), 2, 1000), { perRoll: 1273, perKilo: 1273 });

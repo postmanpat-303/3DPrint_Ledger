@@ -86,6 +86,20 @@ struct Product {
     recipes: Option<Vec<crate::filament_recipe::RecipeLine>>,
 }
 #[derive(Deserialize)]
+struct Printer {
+    id: Option<i64>,
+    name: String,
+    model: String,
+    printer_url: String,
+    build_volume: String,
+    measured_watts: Option<i64>,
+    purchase_cents: Option<i64>,
+    wear_cents: Option<i64>,
+    notes: String,
+    file: Option<FileInput>,
+    remove_photo: bool,
+}
+#[derive(Deserialize)]
 struct Order {
     request: String,
     reseller: i64,
@@ -284,6 +298,39 @@ async fn fulfil(db: &mut SqliteConnection, data: Fulfil) -> Result<()> {
 pub async fn mutate(db: &SqlitePool, action: &str, data: Value) -> Result<i64> {
     let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
     let id = match action {
+        "printer_fleet" => {
+            for (name, model, url, volume) in crate::printers::FLEET {
+                sqlx::query("INSERT INTO printers(name,model,printer_url,build_volume) VALUES(?,?,?,?) ON CONFLICT(name) DO NOTHING")
+                    .bind(name).bind(model).bind(url).bind(volume).execute(&mut *tx).await?;
+            }
+            0_i64
+        }
+        "printer" => {
+            let p: Printer = serde_json::from_value(data)?;
+            let link = p.printer_url.trim();
+            if !link.is_empty()
+                && !reqwest::Url::parse(link).is_ok_and(|url| {
+                    url.scheme() == "https"
+                        && url.host_str().is_some()
+                        && url.username().is_empty()
+                        && url.password().is_none()
+                })
+            {
+                return Err("Use an HTTPS product link.".into());
+            }
+            let photo = match p.file {
+                Some(file) => Some(attachment(&mut tx, file, false).await?),
+                None => None,
+            };
+            sqlx::query_scalar("INSERT INTO printers(id,name,model,printer_url,build_volume,measured_watts,purchase_cents,wear_cents,notes,photo)
+                VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,model=excluded.model,
+                printer_url=excluded.printer_url,build_volume=excluded.build_volume,measured_watts=excluded.measured_watts,
+                purchase_cents=excluded.purchase_cents,wear_cents=excluded.wear_cents,notes=excluded.notes,
+                photo=CASE WHEN ? THEN NULL ELSE COALESCE(excluded.photo,printers.photo) END RETURNING id")
+                .bind(p.id).bind(required(&p.name)?).bind(required(&p.model)?).bind(link).bind(p.build_volume.trim())
+                .bind(p.measured_watts).bind(p.purchase_cents.map(money).transpose()?).bind(p.wear_cents.map(money).transpose()?)
+                .bind(p.notes.trim()).bind(photo).bind(p.remove_photo).fetch_one(&mut *tx).await?
+        }
         "reseller" => {
             let r: Reseller = serde_json::from_value(data)?;
             let id = sqlx::query_scalar::<_, i64>("INSERT INTO resellers(id,person,business,address,phone,email,notes,method,archived)
@@ -592,9 +639,10 @@ pub async fn mutate(db: &SqlitePool, action: &str, data: Value) -> Result<i64> {
     if action != "payment" && action != "fulfil" {
         audit(&mut tx, action, id, "").await?;
     }
-    if ["expense", "product"].contains(&action) {
+    if ["expense", "product", "printer"].contains(&action) {
         sqlx::query("DELETE FROM attachments WHERE id NOT IN (SELECT photo FROM products WHERE photo IS NOT NULL)
-            AND id NOT IN (SELECT receipt FROM expenses WHERE receipt IS NOT NULL)").execute(&mut *tx).await?;
+            AND id NOT IN (SELECT receipt FROM expenses WHERE receipt IS NOT NULL)
+            AND id NOT IN (SELECT photo FROM printers WHERE photo IS NOT NULL)").execute(&mut *tx).await?;
     }
     tx.commit().await?;
     Ok(id)
@@ -607,6 +655,8 @@ pub async fn snapshot(db: &SqlitePool) -> Result<Value> {
       'products',json((SELECT json_group_array(json_object('id',id,'name',name,'price',price,'photo',photo,'archived',archived)) FROM products)),
       'filament_recipes',json((SELECT json_group_array(json_object('product_id',product_id,'material',material,'colour',colour,'centigrams',centigrams))
         FROM filament_recipes)),
+      'printers',json((SELECT json_group_array(json_object('id',id,'name',name,'model',model,'printer_url',printer_url,
+        'build_volume',build_volume,'measured_watts',measured_watts,'purchase_cents',purchase_cents,'wear_cents',wear_cents,'notes',notes,'photo',photo)) FROM printers)),
       'assignments',json((SELECT json_group_array(json_object('reseller',reseller,'product',product,'price',price)) FROM reseller_products)),
       'orders',json((SELECT json_group_array(json_object('id',id,'reseller',reseller,'business',business,'method',method,
         'ordered_on',ordered_on,'sold_on',sold_on,'status',status,'total',total,'paid',paid,'items',json((
