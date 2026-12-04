@@ -259,3 +259,87 @@ async fn prior_backup_restores_and_filament_details_preserve_the_amount_paid() {
     assert_eq!(e["order_reference"], "TEST-001");
     assert_eq!(e["order_total"], 2546);
 }
+
+#[tokio::test]
+async fn filament_purchase_tracks_usage_waste_and_bounded_returns() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = store::open(&dir.path().join("live.sqlite")).await.unwrap();
+    let mut purchase = json!({
+        "supplier":"Example shop","category":"Filament","spent_on":"2026-12-01",
+        "cents":2546,"quantity":2,"method":"Other","remove_receipt":false,
+        "material":"PETG","colour":"Cream","spool_grams":1000
+    });
+    let id = store::mutate(&db, "expense", purchase.clone())
+        .await
+        .unwrap();
+    let event = |request, grams, kind, note| {
+        json!({
+            "request":request,"expense_id":id,"grams":grams,"kind":kind,
+            "used_on":"2026-12-02","note":note
+        })
+    };
+    let mut before_purchase = event("early", 1, "Used", "");
+    before_purchase["used_on"] = json!("2026-11-30");
+    assert!(store::mutate(&db, "filament_event", before_purchase)
+        .await
+        .is_err());
+    let used = event("print-1", 980, "Used", "Test print");
+    let movement = store::mutate(&db, "filament_event", used.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        store::mutate(&db, "filament_event", used).await.unwrap(),
+        movement
+    );
+    store::mutate(&db, "filament_event", event("waste-1", 100, "Waste", ""))
+        .await
+        .unwrap();
+    assert!(
+        store::mutate(&db, "filament_event", event("too-much", 921, "Used", ""))
+            .await
+            .is_err()
+    );
+    assert!(
+        store::mutate(&db, "filament_event", event("no-reason", 25, "Return", ""))
+            .await
+            .is_err()
+    );
+    assert!(store::mutate(
+        &db,
+        "filament_event",
+        event("too-much-back", 1081, "Return", "Test correction")
+    )
+    .await
+    .is_err());
+    purchase["id"] = json!(id);
+    purchase["quantity"] = json!(1);
+    assert!(store::mutate(&db, "expense", purchase).await.is_err());
+    store::mutate(
+        &db,
+        "filament_event",
+        event("correction-1", 20, "Return", "Test correction"),
+    )
+    .await
+    .unwrap();
+    let ledger = store::snapshot(&db).await.unwrap();
+    assert_eq!(ledger["filament"][0]["bought_grams"], 2000);
+    assert_eq!(ledger["filament"][0]["remaining_grams"], 940);
+    assert_eq!(ledger["filament_events"].as_array().unwrap().len(), 3);
+    assert_eq!(ledger["expenses"].as_array().unwrap().len(), 1);
+    assert_eq!(ledger["expenses"][0]["cents"], 2546);
+
+    let stage = dir.path().join("stock.ledger");
+    backup::snapshot(&db, &stage).await.unwrap();
+    let restored = store::open(&dir.path().join("restore.sqlite"))
+        .await
+        .unwrap();
+    backup::restore(&restored, &stage, &dir.path().join("safety.ledger"))
+        .await
+        .unwrap();
+    let restored_ledger = store::snapshot(&restored).await.unwrap();
+    assert_eq!(restored_ledger["filament"], ledger["filament"]);
+    assert_eq!(
+        restored_ledger["filament_events"],
+        ledger["filament_events"]
+    );
+}

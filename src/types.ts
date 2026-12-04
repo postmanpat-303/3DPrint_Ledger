@@ -6,7 +6,14 @@ export type Item = {product:number; name:string; qty:number; price:number; fulfi
 export type Order = {id:number; reseller:number; business:string; method:Method; ordered_on:string; sold_on:string|null; status:string; total:number; paid:number; items:Item[]};
 export type Expense = {id:number; category:string; supplier:string; spent_on:string; cents:number; quantity:number; method:Method; receipt:number|null; material:string|null; colour:string|null; spool_grams:number|null; order_reference:string|null; order_total:number|null};
 export type Receipt = {id:number; reseller:number; paid_on:string; method:Method; amount:number; note:string; lines:{order_id:number;amount:number}[]};
-export type Ledger = {resellers:Reseller[]; products:Product[]; assignments:{reseller:number;product:number;price:number|null}[]; orders:Order[]; payments:Receipt[]; expenses:Expense[]; settings:Record<string,string>};
+export type FilamentLot = {
+  expense_id:number; supplier:string; material:string|null; colour:string|null; spent_on:string;
+  quantity:number; spool_grams:number; cents:number; bought_grams:number; remaining_grams:number;
+};
+export const filamentKinds = ['Used','Waste','Return'] as const;
+export type FilamentKind = typeof filamentKinds[number];
+export type FilamentEvent = {id:number; expense_id:number; grams:number; kind:FilamentKind; used_on:string; note:string};
+export type Ledger = {resellers:Reseller[]; products:Product[]; assignments:{reseller:number;product:number;price:number|null}[]; orders:Order[]; payments:Receipt[]; expenses:Expense[]; filament:FilamentLot[]; filament_events:FilamentEvent[]; settings:Record<string,string>};
 export type Attachment = {mime:string;data:string};
 export const methods = ['Cash','Revolut','Other'] as const;
 export const categories = ['Filament','Printers','Parts','Electricity','Packaging','Delivery','Other'];
@@ -27,13 +34,33 @@ export function filamentRates(total:number, rolls:number|undefined, grams:number
   return {perRoll:Math.round(total/rolls),perKilo:Math.round(total*1000/weight)};
 }
 
+const wholeNumber = new Intl.NumberFormat('en-IE');
+export const filamentGrams = (grams:number) => wholeNumber.format(grams)+' g';
+
+export function groupFilament(lots:FilamentLot[]) {
+  const groups = new Map<string,{material:string;colour:string;bought:number;remaining:number;lots:FilamentLot[]}>();
+  for (const lot of lots) {
+    const material = lot.material?.trim() || 'Unspecified material';
+    const colour = lot.colour?.trim() || 'Unspecified colour';
+    const key = JSON.stringify([material.toLowerCase(),colour.toLowerCase()]);
+    const group = groups.get(key) ?? {material,colour,bought:0,remaining:0,lots:[]};
+    group.bought += lot.bought_grams;
+    group.remaining += lot.remaining_grams;
+    group.lots.push(lot);
+    groups.set(key,group);
+  }
+  return [...groups.entries()].map(([key,group])=>({
+    key,...group,lots:group.lots.sort((first,second)=>second.spent_on.localeCompare(first.spent_on)||second.expense_id-first.expense_id)
+  })).sort((first,second)=>first.material.localeCompare(second.material)||first.colour.localeCompare(second.colour));
+}
+
 export function parseSupplierOrder(summary:string) {
   const clean=summary.slice(0,20000).replace(/[*_\u00a0]/g,' ');
   const reference=clean.match(/^\s*(?:order\s*(?:number|no\.?|id)|order\s+#)\s*[:#]?\s*([a-z0-9][a-z0-9-]{3,99})[ \t]*$/im)?.[1];
   // Explicit paid totals take priority over generic order totals.
   for (const label of [/grand total/i, /total paid|amount paid/i, /order total/i]) {
     if (label.source==='order total' && /promotion applied|discount applied/i.test(clean)) continue;
-    const row=new RegExp('^\\s*'+label.source+'\\s*:?\\s*(?:EUR\\s*|\\u20ac\\s*)?([0-9][0-9.,]*)\\s*(?:EUR)?[ \\t]*$','im');
+    const row=new RegExp('^\\s*(?:'+label.source+')\\s*:?\\s*(?:EUR\\s*|\\u20ac\\s*)?([0-9][0-9.,]*)\\s*(?:EUR)?[ \\t]*$','im');
     const raw=clean.match(row)?.[1];
     if (!raw) continue;
     const value=raw.replace(/,(?=\d{3}(?:[.,]|$))/g,'');

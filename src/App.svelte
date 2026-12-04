@@ -2,19 +2,40 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
-  import { methods,categories,today,money,euro,date,cents,filamentRates,parseSupplierOrder } from './types';
-  import type { Ledger,Reseller,Product,Order,Expense,Attachment,Method } from './types';
+  import { methods,categories,today,money,euro,date,cents,filamentRates,parseSupplierOrder,filamentGrams,filamentKinds,groupFilament } from './types';
+  import type { Ledger,Reseller,Product,Order,Expense,Attachment,Method,FilamentKind,FilamentLot } from './types';
 
-  const pages=['Overview','Resellers','Products','Orders','Expenses','Printers','Reports','Settings'] as const;
+  const pages=['Overview','Resellers','Products','Orders','Expenses','Filament','Printers','Reports','Settings'] as const;
+  const lowStockGrams=250;
   type Page=typeof pages[number];
   let page=$state<Page>('Overview');
-  let ledger=$state<Ledger>({resellers:[],products:[],assignments:[],orders:[],payments:[],expenses:[],settings:{}});
+  let ledger=$state<Ledger>({resellers:[],products:[],assignments:[],orders:[],payments:[],expenses:[],filament:[],filament_events:[],settings:{}});
   let loaded=$state(false), busy=$state(false), nasBusy=$state(false), dark=$state(false);
   let error=$state(''), notice=$state(''), search=$state(''), editor=$state('');
   let month=$state(today().slice(0,7)), folder=$state(''), restorePath=$state('');
   let history=$state<number|null>(null), photos=$state<Record<number,string>>({});
   let dialog:HTMLDialogElement;
   let reseller=$state(blankReseller()), product=$state(blankProduct()), expense=$state(blankExpense());
+  let filamentPurchase=$state<number|null>(null);
+  let movement=$state(blankMovement());
+  const filamentStock=$derived(ledger.filament??[]);
+  const filamentActivity=$derived(ledger.filament_events??[]);
+  const filamentGroups=$derived(groupFilament(filamentStock));
+  const filamentUntracked=$derived(ledger.expenses.filter(entry=>entry.category==='Filament'&&!entry.spool_grams));
+  const visibleFilament=$derived.by(()=>{
+    if(filamentPurchase!==null) return groupFilament(filamentStock.filter(lot=>lot.expense_id===filamentPurchase));
+    const terms=search.toLowerCase().trim().split(/\s+/).filter(Boolean);
+    if(!terms.length) return filamentGroups;
+    return groupFilament(filamentStock.filter(lot=>{
+      const description=[lot.material,lot.colour,lot.supplier].join(' ').toLowerCase();
+      return terms.every(term=>description.includes(term));
+    }));
+  });
+  const filamentTotal=$derived(filamentStock.reduce((sum,lot)=>sum+lot.remaining_grams,0));
+  const filamentValue=$derived(filamentStock.reduce((sum,lot)=>sum+Math.round(lot.cents*(lot.remaining_grams/lot.bought_grams)),0));
+  const filamentLow=$derived(filamentGroups.filter(group=>group.remaining<=lowStockGrams).length);
+  const movementLot=$derived(filamentStock.find(lot=>lot.expense_id===movement.expense_id));
+  const movementLimit=$derived(movementLot?(movement.kind==='Return'?movementLot.bought_grams-movementLot.remaining_grams:movementLot.remaining_grams):0);
   let supplierSummary=$state('');
   const parsedOrder=$derived(parseSupplierOrder(supplierSummary));
   const enteredExpenseTotal=$derived.by(()=>{
@@ -43,6 +64,9 @@
   function blankReseller(){return {id:null as number|null,business:'',person:'',address:'',email:'',phone:'',notes:'',archived:false,method:'Cash' as Method};}
   function blankProduct(){return {id:null as number|null,name:'',amount:'',archived:false,photo:null as number|null};}
   function blankExpense(){return {id:null as number|null,supplier:'',category:'Filament',spent_on:today(),amount:'',quantity:1 as number|undefined,method:'Other' as Method,receipt:null as number|null,material:'PETG',colour:'',spool_grams:1000 as number|undefined,order_reference:'',order_total:null as number|null};}
+  function blankMovement(){
+    return {request:'',expense_id:0,grams:undefined as number|undefined,kind:'Used' as FilamentKind,used_on:today(),note:''};
+  }
   function fail(e:unknown){error=e instanceof Error?e.message:String(e);}
   async function refresh(){
     ledger=await invoke<Ledger>('read_ledger');
@@ -56,7 +80,7 @@
     const interval=setInterval(()=>{if(page==='Settings'&&!editor&&!nasBusy)refresh().catch(fail);},15000);
     return ()=>clearInterval(interval);
   });
-  function go(p:Page){page=p;history=null;search='';error='';notice='';}
+  function go(p:Page){page=p;history=null;filamentPurchase=null;search='';error='';notice='';}
   async function show(name:string){editor=name;error='';notice='';await tick();if(!dialog.open)dialog.showModal();}
   function close(){dialog.close();editor='';error='';}
   function editReseller(r?:Reseller){
@@ -66,6 +90,26 @@
   }
   function editProduct(p?:Product){product=p?{...p,archived:!!p.archived,amount:euro(p.price)}:blankProduct();file=null;removeFile=false;show('Product');}
   function editExpense(e?:Expense){expense=e?{...e,amount:euro(e.cents),material:e.material??'',colour:e.colour??'',spool_grams:e.spool_grams??undefined,order_reference:e.order_reference??''}:blankExpense();supplierSummary='';file=null;removeFile=false;show('Expense');}
+  function viewFilament(expenseId:number){
+    go('Filament');
+    filamentPurchase=expenseId;
+  }
+  async function viewExpense(expenseId:number){
+    go('Expenses');
+    await tick();
+    const row=document.getElementById('expense-'+expenseId);
+    row?.focus({preventScroll:true});
+    row?.scrollIntoView({block:'center'});
+  }
+  function recordMovement(lot:FilamentLot,kind:FilamentKind){
+    movement={...blankMovement(),request:crypto.randomUUID(),expense_id:lot.expense_id,kind};
+    show('Record filament');
+  }
+  function stockLabel(remaining:number){
+    return remaining===0?'Empty':remaining<=lowStockGrams?'Low stock':'In stock';
+  }
+  const filamentTone: Record<string,string> = {Empty:'amber','Low stock':'amber','In stock':'green'};
+  const movementTone: Record<FilamentKind,string> = {Used:'purple',Waste:'amber',Return:'blue'};
   function linkSupplierOrder(checked:boolean) {
     if (!checked) {
       expense.order_reference='';
@@ -119,7 +163,11 @@
         case 'Product':
           await write('product',{...product,price:cents(product.amount),file,remove_photo:removeFile});break;
         case 'Expense':
-          await write('expense',{...expense,cents:cents(expense.amount),file,remove_receipt:removeFile});break;
+          await write('expense',{...expense,cents:cents(expense.amount),file,remove_receipt:removeFile});
+          if(page==='Filament'&&expense.id===null){filamentPurchase=null;search='';}
+          break;
+        case 'Record filament':
+          await write('filament_event',movement);break;
         case 'New order': {
           const id=await write('order',{request,reseller:owner,ordered_on:orderDate,items:chosen.map(p=>({product:p.id,qty:quantities[p.id]}))});
           if(direct)next=id;break;
@@ -170,12 +218,13 @@
   </aside>
   <main>
     <header class="topbar">
-      <div><h1>{page}</h1>{#if page==='Overview'}<p>Sales, receipts and work in progress.</p>{/if}</div>
+      <div><h1>{page}</h1>{#if page==='Overview'}<p>Sales, receipts and work in progress.</p>{:else if page==='Filament'}<p>Estimated stock from purchases, usage and waste.</p>{/if}</div>
       {#if loaded}
         <div class="actions">
           {#if page==='Resellers'}<button class="primary" onclick={()=>editReseller()}>+ Reseller</button>
           {:else if page==='Products'}<button class="primary purple" onclick={()=>editProduct()}>+ Product</button>
           {:else if page==='Expenses'}<button class="primary amber" onclick={()=>editExpense()}>+ Expense</button>
+          {:else if page==='Filament'}<button class="primary amber" onclick={()=>editExpense()}>+ Filament purchase</button>
           {:else if page==='Orders'||page==='Overview'}
             {#if page==='Orders'}<button onclick={()=>payment()}>Record payment</button>{/if}
             <button class="primary" onclick={()=>newOrder(history??0)}>+ New order</button>
@@ -258,7 +307,7 @@
       <section class="panel">
         {#each [...ledger.expenses].sort((a,b)=>b.spent_on.localeCompare(a.spent_on)||b.id-a.id) as e}
           {@const rates = filamentRates(e.cents,e.quantity,e.spool_grams)}
-          <div class="line expense">
+          <div class="line expense" id={'expense-'+e.id} tabindex="-1">
             <div>
               <strong>{e.supplier}</strong>
               <small>{e.category} / {date(e.spent_on)} / {e.method}</small>
@@ -270,10 +319,91 @@
               {/if}
             </div>
             <strong>{money(e.cents)}</strong>
-            <div class="actions">{#if e.receipt}<button onclick={()=>receipt(e.receipt!)}>Receipt</button>{/if}<button onclick={()=>editExpense(e)}>Edit</button></div>
+            <div class="actions">
+              {#if e.category==='Filament' && e.spool_grams}<button onclick={()=>viewFilament(e.id)}>View stock</button>{/if}
+              {#if e.receipt}<button onclick={()=>receipt(e.receipt!)}>Receipt</button>{/if}
+              <button onclick={()=>editExpense(e)}>Edit</button>
+            </div>
           </div>
         {:else}<p class="empty">Add filament, parts, electricity or other workshop expenses.</p>{/each}
       </section>
+    {:else if page==='Filament'}
+      {#if filamentStock.length}
+        <section class="metrics filament-metrics" aria-label="Filament stock totals">
+          <article class="metric green"><span>Estimated on hand</span><strong>{filamentGrams(filamentTotal)}</strong></article>
+          <article class="metric blue"><span>Tracked purchases</span><strong>{filamentStock.length}</strong></article>
+          <article class="metric amber"><span>Low or empty</span><strong>{filamentLow}</strong><small>Material and colour groups at {filamentGrams(lowStockGrams)} or less</small></article>
+          <article class="metric"><span>Estimated stock value</span><strong>{money(filamentValue)}</strong><small>At purchase cost</small></article>
+        </section>
+        <div class="toolbar">
+          {#if filamentPurchase===null}
+            <input placeholder="Find material, colour or supplier" aria-label="Find material, colour or supplier" bind:value={search}>
+          {:else}
+            <span>Showing one purchase</span><button onclick={()=>filamentPurchase=null}>Show all purchases</button>
+          {/if}
+        </div>
+        <div class="filament-groups">
+          {#each visibleFilament as group (group.key)}
+            <section class="panel">
+              <div class="section-head">
+                <div><h2>{group.material} / {group.colour}</h2><p>{filamentGrams(group.remaining)} estimated remaining</p></div>
+                <span class="badge" data-tone={filamentTone[stockLabel(group.remaining)]}>{stockLabel(group.remaining)}</span>
+              </div>
+              {#each group.lots as lot (lot.expense_id)}
+                {@const rates=filamentRates(lot.cents,lot.quantity,lot.spool_grams)}
+                {@const events=filamentActivity.filter(event=>event.expense_id===lot.expense_id).sort((first,second)=>second.used_on.localeCompare(first.used_on)||second.id-first.id)}
+                <div class="filament-lot">
+                  <div class="filament-lot-top">
+                    <div><strong>{lot.supplier}</strong><small>{date(lot.spent_on)} / {lot.quantity} x {filamentGrams(lot.spool_grams)} / {money(lot.cents)}{rates?' / '+money(rates.perKilo)+' per kg':''}</small></div>
+                    <strong>{filamentGrams(lot.remaining_grams)} <small>of {filamentGrams(lot.bought_grams)}</small></strong>
+                  </div>
+                  <progress aria-label={'Estimated weight remaining for '+lot.supplier+' purchase on '+date(lot.spent_on)} class:low={lot.remaining_grams<=lowStockGrams} max={lot.bought_grams} value={lot.remaining_grams}></progress>
+                  <div class="actions">
+                    <button class="primary purple" disabled={lot.remaining_grams===0} onclick={()=>recordMovement(lot,'Used')}>Record use</button>
+                    <button disabled={lot.remaining_grams===0} onclick={()=>recordMovement(lot,'Waste')}>Record waste</button>
+                    <button disabled={lot.remaining_grams>=lot.bought_grams} onclick={()=>recordMovement(lot,'Return')}>Return to stock</button>
+                    <button onclick={()=>viewExpense(lot.expense_id)}>View expense</button>
+                  </div>
+                  {#if events.length}
+                    <details class="filament-history">
+                      <summary><span>Activity ({events.length})</span></summary>
+                      <ul>
+                        {#each events as event (event.id)}
+                          <li>
+                            <span class="badge" data-tone={movementTone[event.kind]}>{event.kind==='Return'?'Returned to stock':event.kind}</span>
+                            <strong>{filamentGrams(event.grams)}</strong>
+                            <span>{date(event.used_on)}</span>
+                            {#if event.note}<span>{event.note}</span>{/if}
+                          </li>
+                        {/each}
+                      </ul>
+                    </details>
+                  {/if}
+                </div>
+              {/each}
+            </section>
+          {:else}<p class="empty">No purchases match this filter.</p>{/each}
+        </div>
+      {:else}
+        <section class="panel">
+          <div class="section-head">
+            <div><h2>Start with a filament purchase</h2><p>Enter the roll count and weight per roll to track stock. You can also add a roll weight to an existing filament expense.</p></div>
+          </div>
+          <div class="actions padded"><button class="primary amber" onclick={()=>editExpense()}>Add filament purchase</button><button onclick={()=>go('Expenses')}>View expenses</button></div>
+        </section>
+      {/if}
+      {#if filamentUntracked.length}
+        <section class="panel filament-untracked">
+          <details class="filament-history">
+            <summary><span>Purchases missing a roll weight ({filamentUntracked.length})</span></summary>
+            <ul>
+              {#each filamentUntracked as entry (entry.id)}
+                <li><strong>{entry.supplier}</strong><span>{date(entry.spent_on)} / {money(entry.cents)}</span><button onclick={()=>editExpense(entry)}>Add roll weight</button></li>
+              {/each}
+            </ul>
+          </details>
+        </section>
+      {/if}
     {:else if page==='Printers'}
       <section class="panel section-head"><div><h2>Printer profiles</h2><p>Printer profiles, batch costing and material estimates are planned for Phase 2.</p></div></section>
     {:else if page==='Settings'}
@@ -417,6 +547,20 @@
             {#each balances as o}<div class="line assignment"><label for={'allocation-'+o.id}>#{o.id} � {date(o.ordered_on)} � {money(refund?o.paid:o.total-o.paid)}</label><input id={'allocation-'+o.id} aria-label={'Order '+o.id+' allocation in euro'} placeholder="?0.00" inputmode="decimal" bind:value={amounts[o.id]}></div>
             {:else}<p>{owner?'No eligible order balances.':'Select a reseller to see their orders.'}</p>{/each}
           </fieldset>
+        {:else if editor==='Record filament'&&movementLot}
+          <div>
+            <strong>{[movementLot.colour,movementLot.material].filter(Boolean).join(' ')||'Filament'}</strong>
+            <p>{movementLot.supplier} / {date(movementLot.spent_on)} / {filamentGrams(movementLot.remaining_grams)} estimated remaining</p>
+          </div>
+          <div class="fields">
+            <label>Activity <select bind:value={movement.kind}>
+              {#each filamentKinds as kind}<option value={kind}>{kind==='Used'?'Used in a print':kind==='Waste'?'Waste':'Return to stock'}</option>{/each}
+            </select></label>
+            <label>Date <input required type="date" min={movementLot.spent_on} bind:value={movement.used_on}></label>
+            <label>Weight (g) <input required type="number" min="1" max={movementLimit||undefined} step="1" bind:value={movement.grams}></label>
+          </div>
+          <p>{movement.kind==='Return'?'Maximum return':'Available to record'} {filamentGrams(movementLimit)}.</p>
+          <label>{movement.kind==='Return'?'Reason for return':'Note (optional)'} <input required={movement.kind==='Return'} bind:value={movement.note} maxlength="250"></label>
         {:else if editor==='Restore backup'}
           <p>Restore the ledger from <strong>{restorePath}</strong>?</p>
           <p>This replaces the current records and settings. A safety copy is saved first.</p>
@@ -426,9 +570,30 @@
       <div class="dialog-footer">
         {#if editor==='New order'}<strong>{money(total)}</strong>{/if}
         <button type="button" onclick={close} disabled={busy}>Cancel</button>
-        <button class="primary" class:green={editor==='Mark as sold'} disabled={busy||(editor==='New order'&&!chosen.length)}>{busy?'Saving.':editor==='Mark as sold'?'Confirm sale':editor==='Restore backup'?'Restore ledger':editor==='New order'?'Save order':'Save'}</button>
+        <button class="primary" class:green={editor==='Mark as sold'} disabled={busy||(editor==='New order'&&!chosen.length)||(editor==='Record filament'&&movementLimit===0)}>{busy?'Saving.':editor==='Mark as sold'?'Confirm sale':editor==='Restore backup'?'Restore ledger':editor==='New order'?'Save order':'Save'}</button>
       </div>
     </form>
   </dialog>
 </div>
+
+<style>
+  nav button[data-page="Filament"] .nav-dot { background:#f9c178; }
+  .filament-metrics { margin-bottom:16px; }
+  .filament-groups { display:grid; gap:12px; }
+  .filament-lot { display:grid; gap:8px; padding:12px 16px; border-top:1px solid var(--border); }
+  .filament-lot-top { display:flex; flex-wrap:wrap; justify-content:space-between; gap:6px 12px; }
+  .filament-lot-top > strong { font-variant-numeric:tabular-nums; }
+  .filament-lot-top small { display:inline; font-weight:normal; }
+  .filament-lot-top div small { display:block; }
+  .filament-lot progress { width:100%; height:9px; accent-color:#208267; }
+  .filament-lot progress.low { accent-color:#ac6d28; }
+  .filament-history summary { display:block; padding:4px 0; }
+  .filament-history summary span:first-child::before { content:'+'; }
+  .filament-history[open] summary span:first-child::before { content:'-'; }
+  .filament-history ul { margin:4px 0; padding:0; list-style:none; }
+  .filament-history li { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; padding:6px 0; }
+  .filament-history li span { overflow-wrap:anywhere; }
+  .filament-untracked { margin-top:12px; padding:10px 16px; }
+  @media(max-width:1020px) { .filament-metrics { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+</style>
 
