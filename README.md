@@ -31,6 +31,10 @@ The executable is written to `src-tauri/target/release/ledger.exe`. WebView2 mus
 5. Record an expense with a receipt and check the monthly totals and CSV exports. CSV monetary columns use integer euro cents.
 6. In Settings, save an existing local or NAS folder and choose **Back up now**. Restore a backup only into a ledger you are ready to replace. Disconnect the NAS and check that local entry still works.
 
+## Filament purchases
+
+In Expenses, choose Filament and select Amazon.ie, Geeetech or AliExpress, or enter another supplier. The same supplier shortcuts and order linking work for every expense category. Enter the final total paid after delivery, VAT and discounts. Add the roll count, material and colour, and check the weight per roll. New entries start at 1,000 g per roll. The form calculates the cost per roll and per kilo and records the grand total once. Use one entry per group of identical rolls. Older expenses can be edited to add their roll weight. Expand **Link a supplier order**, paste the order summary and tick the detected final total to link it. Review the amount and roll count before saving. The app keeps the order number and final amount, and catches duplicate links when a supplier order number is present. Order summaries are entered by copy and paste.
+
 ## Storage and scope
 
 - The live SQLite database lives under the current user's local application data. The SQLite online backup API produces a versioned, self-contained `.ledger` file. It is checked locally and again on the destination before being renamed into place. A daily backup is attempted while the app runs and failures retry at the next 15-minute check. The newest 14 scheduled or manual backups are retained.

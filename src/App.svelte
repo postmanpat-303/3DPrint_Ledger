@@ -2,7 +2,7 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
-  import { methods,categories,today,money,euro,date,cents } from './types';
+  import { methods,categories,today,money,euro,date,cents,filamentRates,parseSupplierOrder } from './types';
   import type { Ledger,Reseller,Product,Order,Expense,Attachment,Method } from './types';
 
   const pages=['Overview','Resellers','Products','Orders','Expenses','Printers','Reports','Settings'] as const;
@@ -15,6 +15,12 @@
   let history=$state<number|null>(null), photos=$state<Record<number,string>>({});
   let dialog:HTMLDialogElement;
   let reseller=$state(blankReseller()), product=$state(blankProduct()), expense=$state(blankExpense());
+  let supplierSummary=$state('');
+  const parsedOrder=$derived(parseSupplierOrder(supplierSummary));
+  const enteredExpenseTotal=$derived.by(()=>{
+    try {return cents(expense.amount);} catch {return null;}
+  });
+  const orderCandidate=$derived(parsedOrder??(enteredExpenseTotal?{total:enteredExpenseTotal,reference:undefined}:null));
   let assignments=$state<Record<number,string>>({}), quantities=$state<Record<number,number|undefined>>({});
   let amounts=$state<Record<number,string>>({});
   let file=$state<Attachment|null>(null), removeFile=$state(false);
@@ -36,7 +42,7 @@
   const total=$derived(chosen.reduce((sum,p)=>sum+(quantities[p.id]||0)*p.price,0));
   function blankReseller(){return {id:null as number|null,business:'',person:'',address:'',email:'',phone:'',notes:'',archived:false,method:'Cash' as Method};}
   function blankProduct(){return {id:null as number|null,name:'',amount:'',archived:false,photo:null as number|null};}
-  function blankExpense(){return {id:null as number|null,supplier:'',category:'Filament',spent_on:today(),amount:'',quantity:1 as number|undefined,method:'Cash' as Method,receipt:null as number|null};}
+  function blankExpense(){return {id:null as number|null,supplier:'',category:'Filament',spent_on:today(),amount:'',quantity:1 as number|undefined,method:'Other' as Method,receipt:null as number|null,material:'PETG',colour:'',spool_grams:1000 as number|undefined,order_reference:'',order_total:null as number|null};}
   function fail(e:unknown){error=e instanceof Error?e.message:String(e);}
   async function refresh(){
     ledger=await invoke<Ledger>('read_ledger');
@@ -59,7 +65,22 @@
     show('Reseller');
   }
   function editProduct(p?:Product){product=p?{...p,archived:!!p.archived,amount:euro(p.price)}:blankProduct();file=null;removeFile=false;show('Product');}
-  function editExpense(e?:Expense){expense=e?{...e,amount:euro(e.cents)}:blankExpense();file=null;removeFile=false;show('Expense');}
+  function editExpense(e?:Expense){expense=e?{...e,amount:euro(e.cents),material:e.material??'',colour:e.colour??'',spool_grams:e.spool_grams??undefined,order_reference:e.order_reference??''}:blankExpense();supplierSummary='';file=null;removeFile=false;show('Expense');}
+  function linkSupplierOrder(checked:boolean) {
+    if (!checked) {
+      expense.order_reference='';
+      expense.order_total=null;
+      return;
+    }
+    if (!orderCandidate) return;
+    expense.order_total=orderCandidate.total;
+    expense.order_reference=orderCandidate.reference??'';
+    expense.amount=euro(orderCandidate.total);
+  }
+  const expenseRates=$derived.by(()=>{
+    try {return filamentRates(cents(expense.amount),expense.quantity,expense.spool_grams);}
+    catch {return null;}
+  });
   function newOrder(id=0){
     const active=ledger.resellers.filter(r=>!r.archived);
     owner=active.some(r=>r.id===id)?id:active.length===1?active[0].id:0;
@@ -236,7 +257,21 @@
     {:else if page==='Expenses'}
       <section class="panel">
         {#each [...ledger.expenses].sort((a,b)=>b.spent_on.localeCompare(a.spent_on)||b.id-a.id) as e}
-          <div class="line expense"><div><strong>{e.supplier}</strong><small>{e.category} � {date(e.spent_on)} � {e.method} � Qty {e.quantity}</small></div><strong>{money(e.cents)}</strong><div class="actions">{#if e.receipt}<button onclick={()=>receipt(e.receipt!)}>Receipt</button>{/if}<button onclick={()=>editExpense(e)}>Edit</button></div></div>
+          {@const rates = filamentRates(e.cents,e.quantity,e.spool_grams)}
+          <div class="line expense">
+            <div>
+              <strong>{e.supplier}</strong>
+              <small>{e.category} / {date(e.spent_on)} / {e.method}</small>
+              {#if e.order_total!==null}<small>Linked supplier order{e.order_reference?' '+e.order_reference:''} / {money(e.order_total)}</small>{/if}
+              {#if e.category==='Filament' && e.spool_grams}
+                <small>{e.quantity} x {e.spool_grams} g {[e.colour,e.material].filter(Boolean).join(' ')}{rates?' / '+money(rates.perRoll)+' per roll / '+money(rates.perKilo)+' per kg':''}</small>
+              {:else}
+                <small>Qty {e.quantity}</small>
+              {/if}
+            </div>
+            <strong>{money(e.cents)}</strong>
+            <div class="actions">{#if e.receipt}<button onclick={()=>receipt(e.receipt!)}>Receipt</button>{/if}<button onclick={()=>editExpense(e)}>Edit</button></div>
+          </div>
         {:else}<p class="empty">Add filament, parts, electricity or other workshop expenses.</p>{/each}
       </section>
     {:else if page==='Printers'}
@@ -297,14 +332,45 @@
           {#if product.photo}<label class="check"><input type="checkbox" bind:checked={removeFile}> Remove current photo</label>{/if}
           {#if product.id}<label class="check"><input type="checkbox" bind:checked={product.archived}> Archive product</label>{/if}
         {:else if editor==='Expense'}
+          <div class="actions" role="group" aria-label="Supplier shortcuts">
+            {#each ['Amazon.ie','Geeetech','AliExpress'] as supplier}
+              <button type="button" class:primary={expense.supplier===supplier} aria-pressed={expense.supplier===supplier} onclick={()=>expense.supplier=supplier}>{supplier}</button>
+            {/each}
+          </div>
+          <details open={expense.order_total!==null}>
+            <summary><span>Link a supplier order</span></summary>
+            <div class="dialog-content">
+              <label>Paste the order summary <textarea bind:value={supplierSummary} placeholder="Include Grand Total, Order Total or Total Paid"></textarea></label>
+              {#if supplierSummary.trim() && !parsedOrder}
+                <p role="status">No final EUR total found. Enter the amount paid below to link the order manually.</p>
+              {/if}
+              {#if orderCandidate}
+                <label class="check"><input type="checkbox" checked={expense.order_total===orderCandidate.total && (!orderCandidate.reference || expense.order_reference===orderCandidate.reference)} onchange={event=>linkSupplierOrder(event.currentTarget.checked)}> {parsedOrder?'Link this order and use':'Link using the entered total'} {money(orderCandidate.total)}</label>
+              {/if}
+              {#if expense.order_total!==null}
+                <label>Order number (optional) <input maxlength="100" bind:value={expense.order_reference}></label>
+                <div class="actions"><span>Linked order / {money(expense.order_total)}</span><button type="button" onclick={()=>linkSupplierOrder(false)}>Unlink</button></div>
+              {/if}
+            </div>
+          </details>
           <div class="fields">
             <label>Supplier <input required bind:value={expense.supplier}></label>
             <label>Category <select bind:value={expense.category}>{#each categories as c}<option>{c}</option>{/each}</select></label>
-            <label>Amount (?) <input required inputmode="decimal" bind:value={expense.amount}></label>
-            <label>Quantity <input required type="number" min="1" step="1" bind:value={expense.quantity}></label>
+            <label>{expense.category==='Filament'?'Final total paid (EUR)':'Amount (EUR)'} <input required inputmode="decimal" bind:value={expense.amount}></label>
+            <label>{expense.category==='Filament'?'Rolls':'Quantity'} <input required type="number" min="1" step="1" bind:value={expense.quantity}></label>
+            {#if expense.category==='Filament'}
+              <label>Material <input bind:value={expense.material} list="filament-materials" placeholder="PETG"></label>
+              <datalist id="filament-materials"><option value="PETG"></option><option value="PLA"></option><option value="ABS"></option><option value="ASA"></option><option value="TPU"></option></datalist>
+              <label>Colour <input bind:value={expense.colour} placeholder="Cream"></label>
+              <label>Filament per roll (g) <input type="number" min="1" max="100000" step="1" bind:value={expense.spool_grams} placeholder="1000"></label>
+            {/if}
             <label>Date <input required type="date" bind:value={expense.spent_on}></label>
             <label>Method <select bind:value={expense.method}>{@render methodOptions()}</select></label>
           </div>
+          <p>Use the amount you actually paid, including delivery and VAT after discounts.</p>
+          {#if expense.category==='Filament'}
+            {#if expenseRates}<div class="sale-total" aria-live="polite"><span>{money(expenseRates.perRoll)} per roll</span><strong>{money(expenseRates.perKilo)} per kg</strong></div>{/if}
+          {/if}
           <label>Receipt photo or PDF <input type="file" accept="image/jpeg,image/png,image/webp,application/pdf" onchange={upload}></label>
           {#if expense.receipt}<label class="check"><input type="checkbox" bind:checked={removeFile}> Remove current receipt</label>{/if}
         {:else if editor==='New order'}

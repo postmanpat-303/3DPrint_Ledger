@@ -134,15 +134,11 @@ pub async fn restore(db: &SqlitePool, staged: &Path, safety: &Path) -> Result<()
     let mut source = SqliteConnection::connect_with(
         &SqliteConnectOptions::new()
             .filename(staged)
-            .read_only(true)
             .pragma("trusted_schema", "OFF"),
     )
     .await?;
     validate(&mut source).await?;
     let mut live = db.acquire().await?;
-    if schema(&mut source).await? != schema(&mut live).await? {
-        return Err("This backup uses a different ledger schema.".into());
-    }
     let source_versions: Vec<(i64, bool, Vec<u8>)> =
         sqlx::query_as("SELECT version,success,checksum FROM _sqlx_migrations ORDER BY version")
             .fetch_all(&mut source)
@@ -151,8 +147,15 @@ pub async fn restore(db: &SqlitePool, staged: &Path, safety: &Path) -> Result<()
         sqlx::query_as("SELECT version,success,checksum FROM _sqlx_migrations ORDER BY version")
             .fetch_all(&mut *live)
             .await?;
-    if source_versions != live_versions {
+    if source_versions.is_empty() || !live_versions.starts_with(&source_versions) {
         return Err("This backup uses different ledger migrations.".into());
+    }
+    if source_versions.len() < live_versions.len() {
+        sqlx::migrate!().run(&mut source).await?;
+        validate(&mut source).await?;
+    }
+    if schema(&mut source).await? != schema(&mut live).await? {
+        return Err("This backup uses a different ledger schema.".into());
     }
     drop(live);
     snapshot(db, safety).await?;

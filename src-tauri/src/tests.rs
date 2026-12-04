@@ -207,3 +207,55 @@ async fn published_backup_restores_photo_receipt_and_settings_into_clean_databas
     );
     assert_eq!(store::snapshot(&clean).await.unwrap(), data);
 }
+
+#[tokio::test]
+async fn prior_backup_restores_and_filament_details_preserve_the_amount_paid() {
+    let dir = tempfile::tempdir().unwrap();
+    let staged = dir.path().join("old.ledger");
+    let mut previous = sqlx::migrate!();
+    previous.migrations.to_mut().truncate(1);
+    let old = sqlx::sqlite::SqlitePoolOptions::new()
+        .connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new()
+                .filename(&staged)
+                .create_if_missing(true),
+        )
+        .await
+        .unwrap();
+    previous.run(&old).await.unwrap();
+    sqlx::query("INSERT INTO expenses(category,supplier,spent_on,cents,quantity,method) VALUES('Filament','Legacy supplier','2026-12-01',1200,1,'Other')")
+        .execute(&old).await.unwrap();
+    old.close().await;
+
+    let db = store::open(&dir.path().join("current.sqlite"))
+        .await
+        .unwrap();
+    backup::restore(&db, &staged, &dir.path().join("safety.ledger"))
+        .await
+        .unwrap();
+    let state = store::snapshot(&db).await.unwrap();
+    assert_eq!(state["expenses"][0]["cents"], 1200);
+    assert!(state["expenses"][0]["spool_grams"].is_null());
+    let input = json!({
+        "supplier":"Example online supplier","category":"Filament","spent_on":"2026-12-02",
+        "cents":2546,"quantity":2,"method":"Other","remove_receipt":false,
+        "material":"PETG","colour":"Cream","spool_grams":1000,
+        "order_reference":"TEST-001","order_total":2546
+    });
+    let id = store::mutate(&db, "expense", input.clone()).await.unwrap();
+    assert!(store::mutate(&db, "expense", input).await.is_err());
+    let state = store::snapshot(&db).await.unwrap();
+    let e = &state["expenses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["id"] == id)
+        .unwrap();
+    assert_eq!(e["cents"], 2546);
+    assert_eq!(e["quantity"], 2);
+    assert_eq!(e["spool_grams"], 1000);
+    assert_eq!(e["material"], "PETG");
+    assert_eq!(e["colour"], "Cream");
+    assert_eq!(e["order_reference"], "TEST-001");
+    assert_eq!(e["order_total"], 2546);
+}

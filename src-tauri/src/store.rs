@@ -134,6 +134,11 @@ struct Expense {
     method: String,
     file: Option<FileInput>,
     remove_receipt: bool,
+    material: Option<String>,
+    colour: Option<String>,
+    spool_grams: Option<i64>,
+    order_reference: Option<String>,
+    order_total: Option<i64>,
 }
 #[derive(Deserialize)]
 struct Fulfil {
@@ -438,16 +443,47 @@ pub async fn mutate(db: &SqlitePool, action: &str, data: Value) -> Result<i64> {
         }
         "expense" => {
             let e: Expense = serde_json::from_value(data)?;
+            let (material, colour, spool_grams) = if e.category == "Filament" {
+                (
+                    e.material
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|text| !text.is_empty()),
+                    e.colour
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|text| !text.is_empty()),
+                    e.spool_grams,
+                )
+            } else {
+                (None, None, None)
+            };
+            let order_total = e.order_total;
+            let order_reference = e
+                .order_reference
+                .as_deref()
+                .map(str::trim)
+                .filter(|text| !text.is_empty() && order_total.is_some());
+            if let Some(reference) = order_reference {
+                let duplicate: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM expenses WHERE supplier=? COLLATE NOCASE AND order_reference=? COLLATE NOCASE AND id<>COALESCE(?,0))")
+                    .bind(e.supplier.trim()).bind(reference).bind(e.id).fetch_one(&mut *tx).await?;
+                if duplicate {
+                    return Err("This supplier order is already linked to an expense.".into());
+                }
+            }
             let file = match e.file {
                 Some(f) => Some(attachment(&mut tx, f, true).await?),
                 None => None,
             };
-            sqlx::query_scalar("INSERT INTO expenses(id,category,supplier,spent_on,cents,quantity,method,receipt) VALUES(?,?,?,?,?,?,?,?)
+            sqlx::query_scalar("INSERT INTO expenses(id,category,supplier,spent_on,cents,quantity,method,receipt,material,colour,spool_grams,order_reference,order_total) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(id) DO UPDATE SET category=excluded.category,supplier=excluded.supplier,spent_on=excluded.spent_on,
                 cents=excluded.cents,quantity=excluded.quantity,method=excluded.method,
+                material=excluded.material,colour=excluded.colour,spool_grams=excluded.spool_grams,
+                order_reference=excluded.order_reference,order_total=excluded.order_total,
                 receipt=CASE WHEN ? THEN NULL ELSE COALESCE(excluded.receipt,expenses.receipt) END RETURNING id")
                 .bind(e.id).bind(e.category).bind(required(&e.supplier)?).bind(date(&e.spent_on)?).bind(money(e.cents)?)
-                .bind(e.quantity).bind(method(&e.method)?).bind(file).bind(e.remove_receipt).fetch_one(&mut *tx).await?
+                .bind(e.quantity).bind(method(&e.method)?).bind(file).bind(material).bind(colour).bind(spool_grams)
+                .bind(order_reference).bind(order_total).bind(e.remove_receipt).fetch_one(&mut *tx).await?
         }
         _ => return Err("Unknown ledger action.".into()),
     };
@@ -476,7 +512,7 @@ pub async fn snapshot(db: &SqlitePool) -> Result<Value> {
       'payments',json((SELECT json_group_array(json_object('id',id,'reseller',reseller,'paid_on',paid_on,'method',method,'amount',amount,'note',note,
         'lines',json((SELECT json_group_array(json_object('order_id',order_id,'amount',amount)) FROM payment_allocations WHERE payment=p.id)))) FROM payments p)),
       'expenses',json((SELECT json_group_array(json_object('id',id,'category',category,'supplier',supplier,'spent_on',spent_on,
-        'cents',cents,'quantity',quantity,'method',method,'receipt',receipt)) FROM expenses)),
+        'cents',cents,'quantity',quantity,'method',method,'receipt',receipt,'material',material,'colour',colour,'spool_grams',spool_grams,'order_reference',order_reference,'order_total',order_total)) FROM expenses)),
       'settings',json((SELECT json_group_object(key,value) FROM settings))
     )"#;
     let raw: String = sqlx::query_scalar(statement).fetch_one(db).await?;

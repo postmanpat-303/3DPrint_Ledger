@@ -4,7 +4,7 @@ export type Reseller = {id:number; person:string; business:string; address:strin
 export type Product = {id:number; name:string; price:number; photo:number|null; archived:number};
 export type Item = {product:number; name:string; qty:number; price:number; fulfilled:number};
 export type Order = {id:number; reseller:number; business:string; method:Method; ordered_on:string; sold_on:string|null; status:string; total:number; paid:number; items:Item[]};
-export type Expense = {id:number; category:string; supplier:string; spent_on:string; cents:number; quantity:number; method:Method; receipt:number|null};
+export type Expense = {id:number; category:string; supplier:string; spent_on:string; cents:number; quantity:number; method:Method; receipt:number|null; material:string|null; colour:string|null; spool_grams:number|null; order_reference:string|null; order_total:number|null};
 export type Receipt = {id:number; reseller:number; paid_on:string; method:Method; amount:number; note:string; lines:{order_id:number;amount:number}[]};
 export type Ledger = {resellers:Reseller[]; products:Product[]; assignments:{reseller:number;product:number;price:number|null}[]; orders:Order[]; payments:Receipt[]; expenses:Expense[]; settings:Record<string,string>};
 export type Attachment = {mime:string;data:string};
@@ -19,4 +19,29 @@ export function cents(value:string) {
   if(!/^\d{1,7}(\.\d{1,2})?$/.test(clean)) throw new Error('Enter a euro amount with up to two decimal places.');
   const [whole,fraction='']=clean.split('.');
   return Number(whole)*100+Number(fraction.padEnd(2,'0'));
+}
+
+export function filamentRates(total:number, rolls:number|undefined, grams:number|null|undefined) {
+  if (total<=0 || !rolls || !grams || !Number.isSafeInteger(rolls) || !Number.isSafeInteger(grams) || rolls<1 || grams<1) return null;
+  const weight = rolls*grams;
+  return {perRoll:Math.round(total/rolls),perKilo:Math.round(total*1000/weight)};
+}
+
+export function parseSupplierOrder(summary:string) {
+  const clean=summary.slice(0,20000).replace(/[*_\u00a0]/g,' ');
+  const reference=clean.match(/^\s*(?:order\s*(?:number|no\.?|id)|order\s+#)\s*[:#]?\s*([a-z0-9][a-z0-9-]{3,99})[ \t]*$/im)?.[1];
+  // Explicit paid totals take priority over generic order totals.
+  for (const label of [/grand total/i, /total paid|amount paid/i, /order total/i]) {
+    if (label.source==='order total' && /promotion applied|discount applied/i.test(clean)) continue;
+    const row=new RegExp('^\\s*'+label.source+'\\s*:?\\s*(?:EUR\\s*|\\u20ac\\s*)?([0-9][0-9.,]*)\\s*(?:EUR)?[ \\t]*$','im');
+    const raw=clean.match(row)?.[1];
+    if (!raw) continue;
+    const value=raw.replace(/,(?=\d{3}(?:[.,]|$))/g,'');
+    if (!/^\d+[.,]\d{2}$/.test(value)) continue;
+    try {
+      const total=cents(value);
+      if (total>0 && total<=100000000) return {total,reference};
+    } catch { continue; }
+  }
+  return null;
 }

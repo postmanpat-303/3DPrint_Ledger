@@ -19,6 +19,7 @@ jobs:
       - run: npm install
       - run: npm run check
       - run: npm run build
+      - run: node --experimental-strip-types --test src/filament-rates.test.mjs
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
       - uses: Swatinem/rust-cache@v2
         with:
