@@ -37,7 +37,7 @@ In Expenses, choose Filament and select Amazon.ie, Geeetech or AliExpress, or en
 
 ## Estimated filament stock
 
-Filament expenses with a roll weight appear in **Filament**. Purchases add their roll count multiplied by the net filament weight per roll. Log whole grams used for prints or lost as waste, and use **Return** with a reason when correcting an earlier deduction. These movements change estimated stock without adding expenses. Retain the purchase if it has activity. Add a weight to an older filament expense to start tracking that purchase.
+Filament expenses with a roll weight appear in **Filament**. Purchases add their roll count multiplied by the net filament weight per roll. Log whole grams used for prints or lost as waste, and use **Return** with a reason when correcting an earlier deduction. These movements change estimated stock without adding expenses. Use **Buy again** to start a new expense with the supplier, roll count, material, colour and roll weight from the latest visible purchase. Enter the new final total and save when ready. Retain the purchase if it has activity. Add a weight to an older filament expense to start tracking that purchase.
 
 ## Storage and scope
 

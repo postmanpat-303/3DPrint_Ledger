@@ -90,6 +90,14 @@
   }
   function editProduct(p?:Product){product=p?{...p,archived:!!p.archived,amount:euro(p.price)}:blankProduct();file=null;removeFile=false;show('Product');}
   function editExpense(e?:Expense){expense=e?{...e,amount:euro(e.cents),material:e.material??'',colour:e.colour??'',spool_grams:e.spool_grams??undefined,order_reference:e.order_reference??''}:blankExpense();supplierSummary='';file=null;removeFile=false;show('Expense');}
+  function buyFilamentAgain(lot:FilamentLot){
+    editExpense();
+    expense.supplier=lot.supplier;
+    expense.quantity=lot.quantity;
+    expense.material=lot.material??'';
+    expense.colour=lot.colour??'';
+    expense.spool_grams=lot.spool_grams;
+  }
   function viewFilament(expenseId:number){
     go('Filament');
     filamentPurchase=expenseId;
@@ -347,7 +355,10 @@
             <section class="panel">
               <div class="section-head">
                 <div><h2>{group.material} / {group.colour}</h2><p>{filamentGrams(group.remaining)} estimated remaining</p></div>
-                <span class="badge" data-tone={filamentTone[stockLabel(group.remaining)]}>{stockLabel(group.remaining)}</span>
+                <div class="actions">
+                  <span class="badge" data-tone={filamentTone[stockLabel(group.remaining)]}>{stockLabel(group.remaining)}</span>
+                  <button onclick={()=>buyFilamentAgain(group.lots[0])}>Buy again</button>
+                </div>
               </div>
               {#each group.lots as lot (lot.expense_id)}
                 {@const rates=filamentRates(lot.cents,lot.quantity,lot.spool_grams)}
