@@ -4,7 +4,7 @@
   import { invoke } from '@tauri-apps/api/core';
   import { methods,categories,today,money,euro,date,cents,filamentRates,parseSupplierOrder,filamentGrams,filamentKinds,groupFilament } from './types';
   import type { Ledger,Reseller,Product,Order,Expense,Attachment,Method,FilamentKind,FilamentLot } from './types';
-  import { parseGeeetechOrder } from './geeetech';
+  import { geeetechClipboardHtml,parseGeeetechOrder } from './geeetech';
 
   const pages=['Overview','Resellers','Products','Orders','Expenses','Filament','Printers','Reports','Settings'] as const;
   const lowStockGrams=250;
@@ -108,6 +108,15 @@
   function importGeeetech(){
     importText='';importDate='';importReference='';importMethod='Other';
     show('Import Geeetech order');
+  }
+  function pasteGeeetech(event:ClipboardEvent){
+    const html=event.clipboardData?.getData('text/html');
+    if(!html)return;
+    const converted=geeetechClipboardHtml(html);
+    if(parseGeeetechOrder(converted)){
+      event.preventDefault();
+      importText=converted;
+    }
   }
   function viewFilament(expenseId:number){
     go('Filament');
@@ -501,7 +510,7 @@
           {#if product.photo}<label class="check"><input type="checkbox" bind:checked={removeFile}> Remove current photo</label>{/if}
           {#if product.id}<label class="check"><input type="checkbox" bind:checked={product.archived}> Archive product</label>{/if}
         {:else if editor==='Import Geeetech order'}
-          <label>Paste the Geeetech order <textarea rows="7" bind:value={importText}></textarea></label>
+          <label>Paste the Geeetech order <textarea rows="7" bind:value={importText} onpaste={pasteGeeetech}></textarea></label>
           {#if geeetechOrder}
             <div class="fields">
               <label>Purchase date <input required type="date" bind:value={importDate}></label>

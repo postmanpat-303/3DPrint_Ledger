@@ -70,4 +70,10 @@ EU&#x52;**€42.80**
   ]);
   assert.equal(parseGeeetechOrder(paste.replace('42.80','42.79')),null);
   assert.equal(parseGeeetechOrder(paste.replace('Quantity2','Quantity1')),null);
+  const plain = paste.replace(/^\[GEEETECH[^\n]*\n/gm,'')
+    .replace(/^\[\*\*(Quantity\d+)\*\*\][^\n]*/gm,'$1')
+    .replace(/^&#x20;[^\n]*\n/gm,'');
+  assert.deepEqual(parseGeeetechOrder(plain).lines.map(x=>[x.colour,x.quantity,x.image]),[
+    ['Green',2,null],['Pink',1,null],
+  ]);
 });

@@ -1,5 +1,32 @@
 import { cents } from './types.ts';
 
+export function geeetechClipboardHtml(html: string) {
+  const template = document.createElement('template');
+  template.innerHTML = html.slice(0, 250000);
+  const blockTags = new Set(['ARTICLE','DIV','P','LI','TR','TD','TH','SECTION','H1','H2','H3','H4','H5','H6']);
+  function read(node: Node): string {
+    if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? '';
+    if (!(node instanceof Element)) return '';
+    if (node.tagName === 'BR') return '\n';
+    if (node.tagName === 'SCRIPT' || node.tagName === 'STYLE') return '';
+    if (node.tagName === 'IMG') {
+      const source = (node.getAttribute('src') ?? '').replace(/^\/\//, 'https://');
+      return source.startsWith('https://cdn.shopify.com/') ? '\n[image]('+source+')\n' : '';
+    }
+    const body = Array.from(node.childNodes, read).join('');
+    if (node.tagName === 'A') {
+      const url = node.getAttribute('href') ?? '';
+      const label = body.replace(/\s+/g,' ').trim();
+      if (/^https:\/\/(?:www\.)?geeetech\.com\/products\//i.test(url) &&
+          (/^geeetech\b/i.test(label) || /^quantity\s*\d+$/i.test(label))) {
+        return '\n['+label+']('+url+')\n';
+      }
+    }
+    return blockTags.has(node.tagName) ? '\n'+body+'\n' : body;
+  }
+  return Array.from(template.content.childNodes, read).join('');
+}
+
 export function parseGeeetechOrder(source: string) {
   const text = source.slice(0, 40000)
     .replace(/&#x([\da-f]+);/gi, (entity, hex: string) => {
