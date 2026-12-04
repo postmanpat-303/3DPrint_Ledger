@@ -83,6 +83,7 @@ struct Product {
     archived: bool,
     file: Option<FileInput>,
     remove_photo: bool,
+    recipes: Option<Vec<crate::filament_recipe::RecipeLine>>,
 }
 #[derive(Deserialize)]
 struct Order {
@@ -102,6 +103,8 @@ struct Sale {
     sold_on: String,
     fulfilled_on: Option<String>,
     payment: Option<SalePayment>,
+    #[serde(default)]
+    filament_materials: std::collections::BTreeMap<i64, String>,
 }
 #[derive(Deserialize)]
 struct SalePayment {
@@ -308,7 +311,7 @@ pub async fn mutate(db: &SqlitePool, action: &str, data: Value) -> Result<i64> {
                 Some(f) => Some(attachment(&mut tx, f, false).await?),
                 None => None,
             };
-            sqlx::query_scalar(
+            let id = sqlx::query_scalar(
                 "INSERT INTO products(id,name,price,photo,archived) VALUES(?,?,?,?,?)
                 ON CONFLICT(id) DO UPDATE SET name=excluded.name,price=excluded.price,
                 photo=CASE WHEN ? THEN NULL ELSE COALESCE(excluded.photo,products.photo) END,
@@ -321,7 +324,11 @@ pub async fn mutate(db: &SqlitePool, action: &str, data: Value) -> Result<i64> {
             .bind(p.archived)
             .bind(p.remove_photo)
             .fetch_one(&mut *tx)
-            .await?
+            .await?;
+            if let Some(lines) = p.recipes {
+                crate::filament_recipe::replace(&mut tx, id, lines).await?;
+            }
+            id
         }
         "order" => {
             let o: Order = serde_json::from_value(data)?;
@@ -398,6 +405,8 @@ pub async fn mutate(db: &SqlitePool, action: &str, data: Value) -> Result<i64> {
             if sold.is_some() {
                 return Ok(s.id);
             }
+            crate::filament_recipe::deduct(&mut tx, s.id, date(&s.sold_on)?, &s.filament_materials)
+                .await?;
             sqlx::query("UPDATE orders SET sold_on=? WHERE id=?")
                 .bind(date(&s.sold_on)?)
                 .bind(s.id)
@@ -462,8 +471,8 @@ pub async fn mutate(db: &SqlitePool, action: &str, data: Value) -> Result<i64> {
             if !(1..=1_000_000_000).contains(&event.grams) {
                 return Err("Enter a positive whole number of grams.".into());
             }
-            let (bought, remaining, purchased_on): (i64, i64, String) = sqlx::query_as(
-                "SELECT bought_grams,remaining_grams,spent_on FROM filament_stock WHERE expense_id=?",
+            let (manual_used, remaining, purchased_on): (i64, i64, String) = sqlx::query_as(
+                "SELECT manual_used_grams,remaining_cg/100,spent_on FROM filament_stock WHERE expense_id=?",
             )
             .bind(event.expense_id)
             .fetch_optional(&mut *tx)
@@ -475,7 +484,7 @@ pub async fn mutate(db: &SqlitePool, action: &str, data: Value) -> Result<i64> {
             }
             match event.kind.as_str() {
                 "Used" | "Waste" if event.grams <= remaining => {}
-                "Return" if event.grams <= bought - remaining && !event.note.trim().is_empty() => {}
+                "Return" if event.grams <= manual_used && !event.note.trim().is_empty() => {}
                 "Used" | "Waste" => {
                     return Err("This purchase has less filament remaining than that.".into())
                 }
@@ -529,8 +538,11 @@ pub async fn mutate(db: &SqlitePool, action: &str, data: Value) -> Result<i64> {
                 .transpose()?;
             if let Some(id) = e.id {
                 let (first_event, deducted): (Option<String>,i64) = sqlx::query_as(
-                    "SELECT MIN(used_on),COALESCE(SUM(CASE WHEN kind='Return' THEN -grams ELSE grams END),0) FROM filament_events WHERE expense_id=?",
+                    "SELECT MIN(used_on),COALESCE(SUM(weight),0) FROM (
+                     SELECT used_on, CASE WHEN kind='Return' THEN -grams*100 ELSE grams*100 END AS weight FROM filament_events WHERE expense_id=?
+                     UNION ALL SELECT used_on,centigrams FROM sale_filament WHERE expense_id=?)",
                 )
+                .bind(id)
                 .bind(id)
                 .fetch_one(&mut *tx)
                 .await?;
@@ -542,7 +554,9 @@ pub async fn mutate(db: &SqlitePool, action: &str, data: Value) -> Result<i64> {
                         "The purchase date cannot follow its recorded stock activity.".into(),
                     );
                 }
-                if first_event.is_some() && !bought_grams.is_some_and(|weight| weight >= deducted) {
+                if first_event.is_some()
+                    && !bought_grams.is_some_and(|weight| weight * 100 >= deducted)
+                {
                     return Err("This purchase has stock activity. Keep a filament weight at least as large as the weight already deducted.".into());
                 }
             }
@@ -591,6 +605,8 @@ pub async fn snapshot(db: &SqlitePool) -> Result<Value> {
       'resellers',json((SELECT json_group_array(json_object('id',id,'person',person,'business',business,'address',address,
         'phone',phone,'email',email,'notes',notes,'method',method,'archived',archived)) FROM resellers ORDER BY business)),
       'products',json((SELECT json_group_array(json_object('id',id,'name',name,'price',price,'photo',photo,'archived',archived)) FROM products)),
+      'filament_recipes',json((SELECT json_group_array(json_object('product_id',product_id,'material',material,'colour',colour,'centigrams',centigrams))
+        FROM filament_recipes)),
       'assignments',json((SELECT json_group_array(json_object('reseller',reseller,'product',product,'price',price)) FROM reseller_products)),
       'orders',json((SELECT json_group_array(json_object('id',id,'reseller',reseller,'business',business,'method',method,
         'ordered_on',ordered_on,'sold_on',sold_on,'status',status,'total',total,'paid',paid,'items',json((
@@ -605,10 +621,12 @@ pub async fn snapshot(db: &SqlitePool) -> Result<Value> {
       'supplier_orders',json((SELECT json_group_array(json_object('id',id,'supplier',supplier,'reference',reference,
         'spent_on',spent_on,'subtotal',subtotal,'shipping',shipping,'total',subtotal+shipping)) FROM supplier_orders)),
       'filament',json((SELECT json_group_array(json_object('expense_id',expense_id,'supplier',supplier,'material',material,'colour',colour,'spent_on',spent_on,
-        'quantity',quantity,'spool_grams',spool_grams,'cents',cents,'bought_grams',bought_grams,'remaining_grams',remaining_grams))
+        'quantity',quantity,'spool_grams',spool_grams,'cents',cents,'bought_grams',bought_grams,'remaining_grams',remaining_grams,'manual_used_grams',manual_used_grams))
         FROM (SELECT * FROM filament_stock ORDER BY spent_on,expense_id))),
       'filament_events',json((SELECT json_group_array(json_object('id',id,'expense_id',expense_id,'grams',grams,'kind',kind,'used_on',used_on,'note',note))
-        FROM (SELECT * FROM filament_events ORDER BY used_on DESC,id DESC))),
+        FROM (SELECT id,expense_id,grams,kind,used_on,note FROM filament_events
+          UNION ALL SELECT -id,expense_id,centigrams/100.0,'Used',used_on,'Sale #'||order_id FROM sale_filament
+          ORDER BY used_on DESC,id DESC))),
       'settings',json((SELECT json_group_object(key,value) FROM settings))
     )"#;
     let raw: String = sqlx::query_scalar(statement).fetch_one(db).await?;

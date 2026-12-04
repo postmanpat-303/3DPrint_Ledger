@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod backup;
+mod filament_recipe;
 mod store;
 mod supplier_import;
 #[cfg(test)]

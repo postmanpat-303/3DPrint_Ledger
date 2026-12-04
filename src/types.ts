@@ -9,12 +9,13 @@ export type SupplierOrder = {id:number; supplier:string; reference:string|null; 
 export type Receipt = {id:number; reseller:number; paid_on:string; method:Method; amount:number; note:string; lines:{order_id:number;amount:number}[]};
 export type FilamentLot = {
   expense_id:number; supplier:string; material:string|null; colour:string|null; spent_on:string;
-  quantity:number; spool_grams:number; cents:number; bought_grams:number; remaining_grams:number;
+  quantity:number; spool_grams:number; cents:number; bought_grams:number; remaining_grams:number; manual_used_grams:number;
 };
 export const filamentKinds = ['Used','Waste','Return'] as const;
 export type FilamentKind = typeof filamentKinds[number];
 export type FilamentEvent = {id:number; expense_id:number; grams:number; kind:FilamentKind; used_on:string; note:string};
-export type Ledger = {resellers:Reseller[]; products:Product[]; assignments:{reseller:number;product:number;price:number|null}[]; orders:Order[]; payments:Receipt[]; expenses:Expense[]; supplier_orders:SupplierOrder[]; filament:FilamentLot[]; filament_events:FilamentEvent[]; settings:Record<string,string>};
+export type FilamentRecipe = {product_id:number;material:'PETG'|'PLA';colour:string;centigrams:number};
+export type Ledger = {resellers:Reseller[]; products:Product[]; assignments:{reseller:number;product:number;price:number|null}[]; orders:Order[]; payments:Receipt[]; expenses:Expense[]; supplier_orders:SupplierOrder[]; filament:FilamentLot[]; filament_events:FilamentEvent[]; filament_recipes:FilamentRecipe[]; settings:Record<string,string>};
 export type Attachment = {mime:string;data:string};
 export const methods = ['Cash','Revolut','Other'] as const;
 export const categories = ['Filament','Printers','Parts','Electricity','Packaging','Delivery','Other'];
@@ -35,7 +36,7 @@ export function filamentRates(total:number, rolls:number|undefined, grams:number
   return {perRoll:Math.round(total/rolls),perKilo:Math.round(total*1000/weight)};
 }
 
-const wholeNumber = new Intl.NumberFormat('en-IE');
+const wholeNumber = new Intl.NumberFormat('en-IE',{maximumFractionDigits:2});
 export const filamentGrams = (grams:number) => wholeNumber.format(grams)+' g';
 
 export function groupFilament(lots:FilamentLot[]) {

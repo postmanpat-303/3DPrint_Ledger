@@ -10,7 +10,12 @@
   const lowStockGrams=250;
   type Page=typeof pages[number];
   let page=$state<Page>('Overview');
-  let ledger=$state<Ledger>({resellers:[],products:[],assignments:[],orders:[],payments:[],expenses:[],supplier_orders:[],filament:[],filament_events:[],settings:{}});
+  let ledger=$state<Ledger>({resellers:[],products:[],assignments:[],orders:[],payments:[],expenses:[],supplier_orders:[],filament:[],filament_events:[],filament_recipes:[],settings:{}});
+  const recipeMaterials=['PETG','PLA'] as const;
+  type RecipeMaterial=typeof recipeMaterials[number];
+  let recipeMaterial=$state<RecipeMaterial>('PETG');
+  let recipeDraft=$state<{material:RecipeMaterial;colour:string;grams:string;slot?:number}[]>([]);
+  let saleMaterials=$state<Record<number,string>>({});
   let importText=$state('');
   let importDate=$state('');
   let importReference=$state('');
@@ -42,7 +47,7 @@
   const filamentValue=$derived(filamentStock.reduce((sum,lot)=>sum+Math.round(lot.cents*(lot.remaining_grams/lot.bought_grams)),0));
   const filamentLow=$derived(filamentGroups.filter(group=>group.remaining<=lowStockGrams).length);
   const movementLot=$derived(filamentStock.find(lot=>lot.expense_id===movement.expense_id));
-  const movementLimit=$derived(movementLot?(movement.kind==='Return'?movementLot.bought_grams-movementLot.remaining_grams:movementLot.remaining_grams):0);
+  const movementLimit=$derived(movementLot?(movement.kind==='Return'?movementLot.manual_used_grams:Math.floor(movementLot.remaining_grams)):0);
   let supplierSummary=$state('');
   const parsedOrder=$derived(parseSupplierOrder(supplierSummary));
   const enteredExpenseTotal=$derived.by(()=>{
@@ -95,7 +100,37 @@
     assignments=Object.fromEntries(ledger.assignments.filter(a=>a.reseller===r?.id).map(a=>[a.product,a.price===null?'':euro(a.price)]));
     show('Reseller');
   }
-  function editProduct(p?:Product){product=p?{...p,archived:!!p.archived,amount:euro(p.price)}:blankProduct();file=null;removeFile=false;show('Product');}
+  function editProduct(p?:Product){
+    product=p?{...p,archived:!!p.archived,amount:euro(p.price)}:blankProduct();
+    recipeDraft=ledger.filament_recipes.filter(line=>line.product_id===p?.id)
+      .map(line=>({material:line.material,colour:line.colour,grams:String(line.centigrams/100)}));
+    recipeMaterial=recipeDraft[0]?.material??'PETG';
+    file=null;removeFile=false;show('Product');
+  }
+  function loadTelefonRecipe(){
+    const material=recipeMaterial;
+    recipeDraft.push(
+      {material,colour:'Cream',grams:'66.31',slot:1},
+      {material,colour:'',grams:'1.43',slot:2},
+      {material,colour:'Green',grams:'52.34',slot:3},
+      {material,colour:'Grey',grams:'32.91',slot:4}
+    );
+  }
+  function recipeForSave(){
+    const weights=new Map<string,{material:RecipeMaterial;colour:string;centigrams:number}>();
+    for(const line of recipeDraft){
+      const grams=line.grams.trim().replace(',','.');
+      if(!line.colour.trim() || !/^\d{1,6}(\.\d{1,2})?$/.test(grams) || Number(grams)<=0){
+        throw new Error('Every filament recipe line needs a colour and a positive weight with up to two decimals.');
+      }
+      const colour=line.colour.trim();
+      const key=JSON.stringify([line.material,colour.toLowerCase()]);
+      const weight=weights.get(key)??{material:line.material,colour,centigrams:0};
+      weight.centigrams+=Math.round(Number(grams)*100);
+      weights.set(key,weight);
+    }
+    return [...weights.values()];
+  }
   function editExpense(e?:Expense){expense=e?{...e,amount:euro(e.cents),material:e.material??'',colour:e.colour??'',spool_grams:e.spool_grams??undefined,order_reference:e.order_reference??''}:blankExpense();supplierSummary='';file=null;removeFile=false;show('Expense');}
   function buyFilamentAgain(lot:FilamentLot){
     editExpense();
@@ -162,7 +197,7 @@
     const last=ledger.orders.find(o=>o.reseller===owner);
     if(last)quantities=Object.fromEntries(last.items.filter(i=>catalogue.some(p=>p.id===i.product)).map(i=>[i.product,i.qty]));
   }
-  function sale(o:Order){target=o;soldOn=today();fulfilledOn=today();paidOn=today();paid=o.total>o.paid;fulfilled=o.status!=='Fulfilled';method=o.method;show('Mark as sold');}
+  function sale(o:Order){target=o;saleMaterials={};soldOn=today();fulfilledOn=today();paidOn=today();paid=o.total>o.paid;fulfilled=o.status!=='Fulfilled';method=o.method;show('Mark as sold');}
   function fulfil(o:Order){target=o;fulfilledOn=today();quantities={};show('Fulfil items');}
   function payer(id:number){owner=id;amounts={};method=ledger.resellers.find(r=>r.id===id)?.method??'Cash';}
   function payment(o?:Order){
@@ -189,7 +224,7 @@
         case 'Reseller':
           await write('reseller',{...reseller,assignments:Object.entries(assignments).map(([id,p])=>({product:Number(id),price:p.trim()?cents(p):null}))});break;
         case 'Product':
-          await write('product',{...product,price:cents(product.amount),file,remove_photo:removeFile});break;
+          await write('product',{...product,price:cents(product.amount),file,remove_photo:removeFile,recipes:recipeForSave()});break;
         case 'Import Geeetech order':
           if(!geeetechOrder)throw new Error('Paste a complete Geeetech order first.');
           await write('supplier_import',{...geeetechOrder,reference:importReference,spent_on:importDate,method:importMethod});
@@ -206,7 +241,7 @@
           if(direct)next=id;break;
         }
         case 'Mark as sold':
-          if(target)await write('sale',{id:target.id,sold_on:soldOn,fulfilled_on:fulfilled?fulfilledOn:null,payment:paid?{paid_on:paidOn,method,expected:target.total-target.paid}:null});break;
+          if(target)await write('sale',{id:target.id,sold_on:soldOn,fulfilled_on:fulfilled?fulfilledOn:null,payment:paid?{paid_on:paidOn,method,expected:target.total-target.paid}:null,filament_materials:saleMaterials});break;
         case 'Fulfil items':
           if(target)await write('fulfil',{id:target.id,fulfilled_on:fulfilledOn,items:target.items.filter(i=>(quantities[i.product]||0)>0).map(i=>({product:i.product,qty:quantities[i.product]}))});break;
         case 'Record payment':
@@ -407,9 +442,9 @@
                   </div>
                   <progress aria-label={'Estimated weight remaining for '+lot.supplier+' purchase on '+date(lot.spent_on)} class:low={lot.remaining_grams<=lowStockGrams} max={lot.bought_grams} value={lot.remaining_grams}></progress>
                   <div class="actions">
-                    <button class="primary purple" disabled={lot.remaining_grams===0} onclick={()=>recordMovement(lot,'Used')}>Record use</button>
-                    <button disabled={lot.remaining_grams===0} onclick={()=>recordMovement(lot,'Waste')}>Record waste</button>
-                    <button disabled={lot.remaining_grams>=lot.bought_grams} onclick={()=>recordMovement(lot,'Return')}>Return to stock</button>
+                    <button class="primary purple" disabled={lot.remaining_grams<1} onclick={()=>recordMovement(lot,'Used')}>Record use</button>
+                    <button disabled={lot.remaining_grams<1} onclick={()=>recordMovement(lot,'Waste')}>Record waste</button>
+                    <button disabled={lot.manual_used_grams<=0} onclick={()=>recordMovement(lot,'Return')}>Return to stock</button>
                     <button onclick={()=>viewExpense(lot.expense_id)}>View expense</button>
                   </div>
                   {#if events.length}
@@ -509,6 +544,31 @@
           <label>Product photo <input type="file" accept="image/jpeg,image/png,image/webp" onchange={upload}></label>
           {#if product.photo}<label class="check"><input type="checkbox" bind:checked={removeFile}> Remove current photo</label>{/if}
           {#if product.id}<label class="check"><input type="checkbox" bind:checked={product.archived}> Archive product</label>{/if}
+          <fieldset>
+            <legend>Filament per item sold</legend>
+            <label>Recipe material <select bind:value={recipeMaterial}>{#each recipeMaterials as material}<option>{material}</option>{/each}</select></label>
+            {#each recipeDraft as line,index}
+              {#if line.material===recipeMaterial}
+                <div class="line recipe-line">
+                  <label>{line.slot?'Colour of slot '+line.slot:'Colour'} <input required maxlength="100" list="stock-colours" bind:value={line.colour}></label>
+                  <label>Grams <input required inputmode="decimal" bind:value={line.grams}></label>
+                  <button type="button" onclick={()=>recipeDraft.splice(index,1)}>Remove</button>
+                </div>
+              {/if}
+            {/each}
+            <datalist id="stock-colours">
+              {#each [...new Set(filamentStock.filter(lot=>lot.material?.toUpperCase()===recipeMaterial).flatMap(lot=>lot.colour?[lot.colour]:[]))] as colour}
+                <option value={colour}></option>
+              {/each}
+            </datalist>
+            <div class="actions">
+              <button type="button" onclick={()=>recipeDraft.push({material:recipeMaterial,colour:'',grams:''})}>Add colour</button>
+              {#if !recipeDraft.some(line=>line.material===recipeMaterial)}
+                <button type="button" onclick={loadTelefonRecipe}>Load Telefon example</button>
+              {/if}
+            </div>
+            <p>Use the actual colour names in Filament. The Telefon example includes tower usage. Add the separate black base once weighed.</p>
+          </fieldset>
         {:else if editor==='Import Geeetech order'}
           <label>Paste the Geeetech order <textarea rows="7" bind:value={importText} onpaste={pasteGeeetech}></textarea></label>
           {#if geeetechOrder}
@@ -600,6 +660,15 @@
             {#if fulfilled}<label>Fulfilment date <input required type="date" bind:value={fulfilledOn}></label>{/if}
           </div>
           {#if target.status!=='Fulfilled'}<label class="check"><input type="checkbox" bind:checked={fulfilled}> Mark remaining items fulfilled</label>{/if}
+          {#each target.items as item}
+            {@const options=[...new Set(ledger.filament_recipes.filter(line=>line.product_id===item.product).map(line=>line.material))]}
+            {#if options.length}
+              <label>Filament for {item.name} ({item.qty} items) <select value={saleMaterials[item.product]??''} onchange={event=>saleMaterials[item.product]=event.currentTarget.value}>
+                <option value="">Automatic matching stock</option>
+                {#each options as material}<option value={material}>{material}</option>{/each}
+              </select></label>
+            {/if}
+          {/each}
           <label class="check"><input type="checkbox" bind:checked={paid} disabled={target.total===target.paid}> Payment received</label>
           {#if paid}<div class="fields"><label>Payment date <input required type="date" bind:value={paidOn}></label><label>Method <select bind:value={method}>{@render methodOptions()}</select></label></div>{/if}
         {:else if editor==='Fulfil items'&&target}
@@ -652,6 +721,8 @@
   .filament-groups { display:grid; gap:12px; }
   .import-item { display:flex; align-items:center; gap:10px; min-width:0; }
   .import-item img { width:52px; height:52px; object-fit:contain; border-radius:6px; background:var(--chip); }
+  .recipe-line { align-items:end; }
+  .recipe-line label { flex:1; min-width:0; }
   .filament-lot { display:grid; gap:8px; padding:12px 16px; border-top:1px solid var(--border); }
   .filament-lot-top { display:flex; flex-wrap:wrap; justify-content:space-between; gap:6px 12px; }
   .filament-lot-top > strong { font-variant-numeric:tabular-nums; }
