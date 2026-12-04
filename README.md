@@ -37,7 +37,7 @@ In Expenses, choose Filament and select Amazon.ie, Geeetech or AliExpress, or en
 
 ## Estimated filament stock
 
-The product recipe editor can read a local .gcode file or a .gcode.3mf archive containing one sliced plate. It reads per-slot gram estimates when the slicer includes them and shows the material and swatch when present. Enter the number of identical items on the plate and map each slot to an inventory colour before saving the recipe. A separate base needs a separate measurement if it was sliced on another plate.
+The product recipe editor can read a local .gcode file or a sliced .gcode.3mf archive. If an archive includes multiple sliced plates, choose the one to read. A project .3mf without embedded G-code needs to be sliced and exported first. The importer reads available print time and per-slot gram estimates. Enter the number of identical items on the plate and map each slot to an inventory colour before saving the recipe. A separate base needs a separate measurement if it was sliced on another plate.
 
 In **Products**, edit a product and add a filament recipe with decimal grams per item. PETG and PLA recipes are configured separately. The Telefon example includes the slicer's tower totals. Confirm the slot colours against your stock names and add the separate black base once weighed. On **Mark as sold**, choose the material actually used or let the app select a complete recipe from stock. Each order line uses one material, drawing from oldest matching lots first and continuing onto the next lot as needed. Insufficient stock keeps the sale open. Sales already marked sold are unaffected. Automatic usage appears in stock history with the sale number.
 

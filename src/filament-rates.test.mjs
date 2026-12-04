@@ -1,9 +1,20 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseGeeetechOrder } from './geeetech.ts';
-import { readSlicedFile, readSlicedFilament } from './sliced-file.ts';
+import { readSlicedFile, readSlicedFilament, readSlicedPlate, readSlicedSeconds, printElectricity } from './sliced-file.ts';
 import { strToU8, zipSync } from 'fflate';
 import { cents, filamentRates, groupFilament, parseSupplierOrder } from './types.ts';
+
+test('print time uses total plate duration and electricity is divided by items', async () => {
+  const file=new File(['; model printing time: 4h 33m 42s; total estimated time: 4h 34m\n'], 'plate.gcode');
+  assert.deepEqual(await readSlicedPlate(file),{seconds:16440,slots:[]});
+  assert.equal(readSlicedSeconds('; estimated printing time (normal mode) = 1d 2h 3m 4s'),93784);
+  assert.equal(readSlicedSeconds('; estimated printing time = unavailable'),null);
+  const estimate=printElectricity(28800,100,0.3022,2);
+  assert.equal(estimate.kWh,0.8);
+  assert.equal(Math.round(estimate.plateCents),24);
+  assert.equal(Math.round(estimate.itemCents),12);
+});
 
 test('sliced plate metadata preserves slot alignment and decimal grams', () => {
   const slots=readSlicedFilament('; total filament used [g] = 118.65\n; filament used [g] = 66.31, 0, 52.34\n; filament_type = PETG;PLA;PETG\n; filament_colour = #EFE4BF;#FFFFFF;#008800');
@@ -14,12 +25,17 @@ test('sliced plate metadata preserves slot alignment and decimal grams', () => {
   assert.throws(()=>readSlicedFilament('; total filament used [g] = 118.65'));
 });
 
-test('one sliced plate is read from a 3MF archive and unsliced or multi-plate exports are refused', async () => {
+test('3MF imports distinguish unsliced projects and let users choose a sliced plate', async () => {
   const plate = strToU8('; filament used [g] = 9.02\n; filament_type = PLA');
   const archive = (entries) => new File([zipSync(entries)],'test.gcode.3mf');
   assert.equal((await readSlicedFile(archive({'Metadata/plate_1.gcode':plate})))[0].grams,9.02);
-  await assert.rejects(readSlicedFile(archive({'3D/3dmodel.model':strToU8('model')})),/one sliced plate/i);
-  await assert.rejects(readSlicedFile(archive({'Metadata/plate_1.gcode':plate,'Metadata/plate_2.gcode':plate})),/one sliced plate/i);
+  await assert.rejects(readSlicedFile(archive({'3D/3dmodel.model':strToU8('model')})),/no sliced G-code/i);
+  const multi=archive({'Metadata/plate_1.gcode':plate,'Metadata/plate_2.gcode':strToU8('; filament used [g] = 18.5')});
+  await assert.rejects(readSlicedPlate(multi),err=>{
+    assert.deepEqual(err.plates,['Metadata/plate_1.gcode','Metadata/plate_2.gcode']);
+    return true;
+  });
+  assert.equal((await readSlicedPlate(multi,'Metadata/plate_2.gcode')).slots[0].grams,18.5);
 });
 
 test('two 1 kg rolls share the final order total', () => {

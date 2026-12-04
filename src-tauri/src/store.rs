@@ -84,6 +84,13 @@ struct Product {
     file: Option<FileInput>,
     remove_photo: bool,
     recipes: Option<Vec<crate::filament_recipe::RecipeLine>>,
+    print_estimate: Option<PrintEstimate>,
+}
+#[derive(Deserialize)]
+struct PrintEstimate {
+    printer_id: Option<i64>,
+    plate_seconds: Option<i64>,
+    plate_items: Option<i64>,
 }
 #[derive(Deserialize)]
 struct Printer {
@@ -298,6 +305,20 @@ async fn fulfil(db: &mut SqliteConnection, data: Fulfil) -> Result<()> {
 pub async fn mutate(db: &SqlitePool, action: &str, data: Value) -> Result<i64> {
     let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
     let id = match action {
+        "energy_rate" => {
+            let rate = data["rate"]
+                .as_i64()
+                .filter(|rate| (0..=1_000_000).contains(rate))
+                .ok_or("Enter an electricity rate from 0 to 100 EUR/kWh.")?;
+            sqlx::query(
+                "INSERT INTO settings(key,value) VALUES('electricity_rate_10000',?)
+                ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            )
+            .bind(rate.to_string())
+            .execute(&mut *tx)
+            .await?;
+            0_i64
+        }
         "printer_fleet" => {
             for (name, model, url, volume) in crate::printers::FLEET {
                 sqlx::query("INSERT INTO printers(name,model,printer_url,build_volume) VALUES(?,?,?,?) ON CONFLICT(name) DO NOTHING")
@@ -374,6 +395,20 @@ pub async fn mutate(db: &SqlitePool, action: &str, data: Value) -> Result<i64> {
             .await?;
             if let Some(lines) = p.recipes {
                 crate::filament_recipe::replace(&mut tx, id, lines).await?;
+            }
+            if let Some(estimate) = p.print_estimate {
+                if let Some(seconds) = estimate.plate_seconds {
+                    sqlx::query("INSERT INTO product_print_estimates(product_id,printer_id,plate_seconds,plate_items)
+                        VALUES(?,?,?,?) ON CONFLICT(product_id) DO UPDATE SET printer_id=excluded.printer_id,
+                        plate_seconds=excluded.plate_seconds,plate_items=excluded.plate_items")
+                        .bind(id).bind(estimate.printer_id).bind(seconds).bind(estimate.plate_items.unwrap_or(1))
+                        .execute(&mut *tx).await?;
+                } else {
+                    sqlx::query("DELETE FROM product_print_estimates WHERE product_id=?")
+                        .bind(id)
+                        .execute(&mut *tx)
+                        .await?;
+                }
             }
             id
         }
@@ -655,6 +690,8 @@ pub async fn snapshot(db: &SqlitePool) -> Result<Value> {
       'products',json((SELECT json_group_array(json_object('id',id,'name',name,'price',price,'photo',photo,'archived',archived)) FROM products)),
       'filament_recipes',json((SELECT json_group_array(json_object('product_id',product_id,'material',material,'colour',colour,'centigrams',centigrams))
         FROM filament_recipes)),
+      'print_estimates',json((SELECT json_group_array(json_object('product_id',product_id,'printer_id',printer_id,
+        'plate_seconds',plate_seconds,'plate_items',plate_items)) FROM product_print_estimates)),
       'printers',json((SELECT json_group_array(json_object('id',id,'name',name,'model',model,'printer_url',printer_url,
         'build_volume',build_volume,'measured_watts',measured_watts,'purchase_cents',purchase_cents,'wear_cents',wear_cents,'notes',notes,'photo',photo)) FROM printers)),
       'assignments',json((SELECT json_group_array(json_object('reseller',reseller,'product',product,'price',price)) FROM reseller_products)),
