@@ -151,7 +151,7 @@ pub async fn restore(db: &SqlitePool, staged: &Path, safety: &Path) -> Result<()
         return Err("This backup uses different ledger migrations.".into());
     }
     if source_versions.len() < live_versions.len() {
-        sqlx::migrate!().run(&mut source).await?;
+        sqlx::migrate!().run_direct(&mut source).await?;
         validate(&mut source).await?;
     }
     if schema(&mut source).await? != schema(&mut live).await? {
