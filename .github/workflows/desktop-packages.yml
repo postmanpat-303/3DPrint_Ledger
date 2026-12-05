@@ -40,7 +40,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf xvfb xauth
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
@@ -55,6 +55,19 @@ jobs:
           path: src-tauri/target/release/bundle/${{ matrix.bundle }}/*.${{ matrix.extension }}
           if-no-files-found: error
 
+      - name: Smoke-test the installed Linux package
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y ./src-tauri/target/release/bundle/deb/*.deb
+          export XDG_DATA_HOME="$(mktemp -d)"
+          status=0
+          timeout 15s xvfb-run -a /usr/bin/ledger || status=$?
+          if [ "$status" -ne 124 ]; then
+            echo "Ledger exited before the smoke-test timeout (status $status)"
+            exit 1
+          fi
+          find "$XDG_DATA_HOME" -type f -name '*.sqlite' | tee /tmp/ledger-smoke-files
+          test -s /tmp/ledger-smoke-files
       - name: Capture the README screenshots
         if: runner.os == 'Linux'
         run: |
