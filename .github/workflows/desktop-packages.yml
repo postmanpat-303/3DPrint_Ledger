@@ -40,7 +40,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf xvfb xauth
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf xvfb xauth dbus-x11
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
@@ -59,15 +59,29 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get install -y ./src-tauri/target/release/bundle/deb/*.deb
-          export XDG_DATA_HOME="$(mktemp -d)"
-          status=0
-          timeout 15s xvfb-run -a /usr/bin/ledger || status=$?
-          if [ "$status" -ne 124 ]; then
-            echo "Ledger exited before the smoke-test timeout (status $status)"
+          export LEDGER_SMOKE_HOME="$(mktemp -d)"
+          export XDG_DATA_HOME="$LEDGER_SMOKE_HOME/data"
+          export XDG_CONFIG_HOME="$LEDGER_SMOKE_HOME/config"
+          export XDG_CACHE_HOME="$LEDGER_SMOKE_HOME/cache"
+          export GDK_BACKEND=x11
+          export WEBKIT_DISABLE_COMPOSITING_MODE=1
+          export NO_AT_BRIDGE=1
+          mkdir -p "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"
+          timeout 60s dbus-run-session -- xvfb-run -a bash -e -c '
+            /usr/bin/ledger &
+            pid=$!
+            trap "kill $pid 2>/dev/null || true" EXIT
+            for attempt in {1..45}; do
+              kill -0 "$pid"
+              if [ -s "$XDG_DATA_HOME/ie.ledger.print3d/ledger.sqlite" ]; then
+                echo "Installed app created a local SQLite ledger"
+                exit 0
+              fi
+              sleep 1
+            done
+            find "$LEDGER_SMOKE_HOME" -maxdepth 4 -type f -print
             exit 1
-          fi
-          find "$XDG_DATA_HOME" -type f -name '*.sqlite' | tee /tmp/ledger-smoke-files
-          test -s /tmp/ledger-smoke-files
+          '
       - name: Capture the README screenshots
         if: runner.os == 'Linux'
         run: |
