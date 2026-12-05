@@ -1,0 +1,31 @@
+name: Update preview release listing
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/preview-release-listing.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  update:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: List the preview and link its installers
+        run: |
+          cat > "$RUNNER_TEMP/preview-notes.md" <<'EOF'
+          ## Downloads
+
+          | Platform | File |
+          | --- | --- |
+          | Windows x64 | [Setup installer (.exe)](https://github.com/postmanpat-303/3DPrint_Ledger/releases/download/v0.1.0-preview.1/3DPrint.Ledger_0.1.0_x64-setup.exe) |
+          | Ubuntu Linux x64 | [Debian package (.deb)](https://github.com/postmanpat-303/3DPrint_Ledger/releases/download/v0.1.0-preview.1/3DPrint.Ledger_0.1.0_amd64.deb) |
+
+          This is the first preview for workshop testing. The Linux package was built on Ubuntu 22.04. Back up your ledger before upgrading an existing installation.
+
+          For screenshots, features and setup instructions, see the [project README](https://github.com/postmanpat-303/3DPrint_Ledger#readme).
+          EOF
+          gh release edit v0.1.0-preview.1 --prerelease=false --latest --notes-file "$RUNNER_TEMP/preview-notes.md"
