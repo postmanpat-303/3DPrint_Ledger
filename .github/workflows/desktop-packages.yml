@@ -1,0 +1,99 @@
+name: Desktop packages
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/desktop-packages.yml'
+      - 'src-tauri/**'
+      - 'src/**'
+      - 'package*.json'
+      - 'docs/capture-screenshots.mjs'
+  push:
+    branches: [main]
+    paths: ['.github/workflows/desktop-packages.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            name: Windows-x64
+            bundle: nsis
+            extension: exe
+          - os: ubuntu-22.04
+            name: Linux-x64
+            bundle: deb
+            extension: deb
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: npm ci
+      - run: npm run check
+      - run: node --experimental-strip-types --test src/filament-rates.test.mjs
+      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+      - run: npm run tauri build -- --ci --bundles ${{ matrix.bundle }} --config src-tauri/release.conf.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: src-tauri/target/release/bundle/${{ matrix.bundle }}/*.${{ matrix.extension }}
+          if-no-files-found: error
+
+      - name: Capture the README screenshots
+        if: runner.os == 'Linux'
+        run: |
+          npm install --no-save --package-lock=false playwright@1.58.2
+          npx playwright install --with-deps chromium
+          npm run dev > /tmp/ledger-vite.log 2>&1 &
+          for attempt in {1..30}; do
+            if curl --silent --fail http://127.0.0.1:1420 >/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          node docs/capture-screenshots.mjs
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux'
+        with:
+          name: screenshots
+          path: screenshots/*.png
+          if-no-files-found: error
+
+  publish:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: package
+    runs-on: ubuntu-latest
+    concurrency: ledger-preview-release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: packages
+      - name: Publish preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if gh release view v0.1.0-preview.1 >/dev/null 2>&1; then
+            exit 0
+          fi
+          gh release create v0.1.0-preview.1 packages/Windows-x64/*.exe packages/Linux-x64/*.deb packages/screenshots/*.png \
+            --target "$GITHUB_SHA" --prerelease --title "3DPrint Ledger 0.1.0 Preview 1" \
+            --notes "Early workshop testing. Includes an x64 Windows installer and a Debian package for x64 Linux, built on Ubuntu 22.04. Start with a new ledger or back up your existing one before upgrading."

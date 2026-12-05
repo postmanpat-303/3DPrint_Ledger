@@ -26,6 +26,7 @@
   let plateSeconds=$state<number|null>(null);
   let printPrinter=$state<number|null>(null);
   let rateInput=$state('');
+  let rateError=$state(''), rateSaved=$state(false);
   const savedRate=$derived(ledger.settings.electricity_rate_10000===undefined?null:Number(ledger.settings.electricity_rate_10000)/10000);
   const printWatts=$derived(ledger.printers.find(p=>p.id===printPrinter)?.measured_watts);
   const energyEstimate=$derived(plateSeconds&&printWatts&&savedRate!==null&&slicedCount&&slicedCount>0
@@ -311,11 +312,16 @@
   const write=(action:string,data:unknown)=>invoke<number>('write_ledger',{action,data});
   async function saveEnergyRate(){
     if(busy)return;
-    const value=rateInput.trim().replace(',','.');
-    if(!/^\d{1,3}(\.\d{1,4})?$/.test(value)||Number(value)>100){error='Enter a rate from 0 to 100 EUR/kWh with up to four decimals.';return;}
-    busy=true;error='';
-    try {await write('energy_rate',{rate:Math.round(Number(value)*10000)});await refresh();notice='Electricity rate saved.';}
-    catch(e){fail(e);}finally{busy=false;}
+    rateError='';rateSaved=false;
+    const value=rateInput.trim().replace(/^€\s*/, '').replace(',','.');
+    if(!/^\d{1,3}(\.\d{1,4})?$/.test(value)||Number(value)>100){rateError='Enter a rate from 0 to 100 EUR/kWh with up to four decimals.';return;}
+    busy=true;
+    try {
+      await write('energy_rate',{rate:Math.round(Number(value)*10000)});
+      await refresh();
+      rateInput=String(savedRate);
+      rateSaved=true;
+    } catch(e){rateError=e instanceof Error?e.message:String(e);}finally{busy=false;}
   }
   async function submit(event:SubmitEvent){
     event.preventDefault();if(busy)return;busy=true;error='';
@@ -638,8 +644,11 @@
       <section class="panel settings"><h2>Appearance</h2><label class="check"><input type="checkbox" bind:checked={dark} onchange={()=>localStorage.setItem('theme',dark?'dark':'light')}> Dark mode</label></section>
       <section class="panel settings">
         <h2>Electricity costing</h2>
-        <label>Electricity rate (EUR/kWh) <input inputmode="decimal" bind:value={rateInput}></label>
+        <label>Electricity rate (EUR/kWh) <input inputmode="decimal" bind:value={rateInput} disabled={busy}
+          aria-invalid={Boolean(rateError)} oninput={()=>{rateError='';rateSaved=false;}}></label>
         <div><button disabled={busy} onclick={saveEnergyRate}>Save electricity rate</button></div>
+        {#if rateError}<p class="feedback error" role="alert">{rateError}</p>{/if}
+        {#if rateSaved}<p class="feedback success" role="status">Electricity rate saved.</p>{/if}
       </section>
       <section class="panel settings">
         <h2>Backups</h2><p>Use an existing NAS folder or mapped drive. The live ledger stays on this PC.</p>
