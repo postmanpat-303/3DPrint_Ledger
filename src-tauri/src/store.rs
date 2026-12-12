@@ -434,7 +434,9 @@ pub async fn mutate(db: &SqlitePool, action: &str, data: Value) -> Result<i64> {
                 return Err("This reseller is archived.".into());
             }
             let id = sqlx::query(
-                "INSERT INTO orders(request,reseller,ordered_on,notes) VALUES(?,?,?,?)",
+                "INSERT INTO orders(id,request,reseller,ordered_on,notes)
+                 SELECT MAX(COALESCE((SELECT MAX(id) FROM orders),0),
+                            COALESCE((SELECT MAX(entity) FROM audit WHERE action='delete_order'),0))+1,?,?,?,?",
             )
             .bind(required(&o.request)?)
             .bind(o.reseller)
@@ -475,6 +477,65 @@ pub async fn mutate(db: &SqlitePool, action: &str, data: Value) -> Result<i64> {
                     .execute(&mut *tx)
                     .await?;
             }
+            id
+        }
+        "edit_order" | "delete_order" => {
+            let id = data["id"].as_i64().ok_or("Missing order.")?;
+            let snapshot: String = sqlx::query_scalar(
+                "SELECT json_object('reseller',reseller,'ordered_on',ordered_on,'status',status,'notes',notes,
+                    'items',json((SELECT json_group_array(json_object(
+                        'product',product,'name',name,'qty',qty,'price',price,'teams',json(teams)))
+                        FROM order_items WHERE order_id=orders.id)))
+                 FROM orders WHERE id=? AND sold_on IS NULL AND status <> 'Fulfilled'
+                    AND NOT EXISTS (SELECT 1 FROM fulfilments WHERE order_id=orders.id)
+                    AND NOT EXISTS (SELECT 1 FROM payment_allocations WHERE order_id=orders.id)
+                    AND NOT EXISTS (SELECT 1 FROM sale_filament WHERE order_id=orders.id)",
+            )
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or("This order is missing or already has recorded sale, payment or fulfilment activity.")?;
+
+            if action == "delete_order" {
+                sqlx::query("DELETE FROM order_items WHERE order_id=?")
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+                sqlx::query("DELETE FROM orders WHERE id=?")
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+            } else {
+                let ordered_on = data["ordered_on"].as_str().ok_or("Missing order date.")?;
+                let notes = data["notes"].as_str().ok_or("Missing order notes.")?;
+                let items: Vec<Item> = serde_json::from_value(data["items"].clone())?;
+                for item in items {
+                    if !(1..=100_000).contains(&item.qty) {
+                        return Err("Enter a quantity from 1 to 100,000.".into());
+                    }
+                    if sqlx::query(
+                        "UPDATE order_items SET qty=? WHERE order_id=? AND product=?
+                           AND ? >= (SELECT COALESCE(SUM(value),0) FROM json_each(order_items.teams))",
+                    )
+                    .bind(item.qty)
+                    .bind(id)
+                    .bind(item.product)
+                    .bind(item.qty)
+                    .execute(&mut *tx)
+                    .await?
+                    .rows_affected() != 1
+                    {
+                        return Err("An item is missing or its quantity is below the team breakdown.".into());
+                    }
+                }
+                sqlx::query("UPDATE orders SET ordered_on=?,notes=? WHERE id=?")
+                    .bind(date(ordered_on)?)
+                    .bind(notes.trim())
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            audit(&mut tx, action, id, &snapshot).await?;
             id
         }
         "order_notes" => {
@@ -777,7 +838,7 @@ pub async fn mutate(db: &SqlitePool, action: &str, data: Value) -> Result<i64> {
         }
         _ => return Err("Unknown ledger action.".into()),
     };
-    if action != "payment" && action != "fulfil" {
+    if !["payment", "fulfil", "edit_order", "delete_order"].contains(&action) {
         audit(&mut tx, action, id, "").await?;
     }
     if ["expense", "product", "printer"].contains(&action) {
