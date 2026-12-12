@@ -8,10 +8,10 @@
   import { readSlicedPlate,printElectricity,printDuration,SlicedPlateChoice } from './sliced-file';
   import { printerSpecs,printerSpecsForLink } from './printer-specs';
 
-  const pages=['Overview','Resellers','Products','Orders','Expenses','Filament','Printers','Reports','Settings'] as const;
+  const pages=['Orders','Overview','Resellers','Products','Filament','Printers','Expenses','Reports','Settings'] as const;
   const lowStockGrams=250;
   type Page=typeof pages[number];
-  let page=$state<Page>('Overview');
+  let page=$state<Page>('Orders');
   let ledger=$state<Ledger>({resellers:[],products:[],assignments:[],orders:[],payments:[],expenses:[],supplier_orders:[],filament:[],filament_events:[],filament_recipes:[],printers:[],settings:{}});
   let printer=$state(blankPrinter());
   const manufacturerSpecs=$derived(printerSpecs(printer.model));
@@ -394,8 +394,8 @@
   <aside class="sidebar">
     <div class="brand"><span class="mark" aria-hidden="true">3D</span><div>3DPrint <strong>Ledger</strong><small>Workshop accounts</small></div></div>
     <nav aria-label="Main navigation">
-      {#each pages as p}
-        <button class:current={page===p} data-page={p} aria-current={page===p?'page':undefined} onclick={()=>go(p)}><span class="nav-dot" aria-hidden="true"></span>{p}</button>
+      {#each pages as p, index}
+        <button class:current={page===p} data-page={p} aria-current={page===p?'page':undefined} onclick={()=>go(p)}><span class="nav-print" style:--icon-index={index} aria-hidden="true"></span>{p}</button>
       {/each}
     </nav>
     <div class="local"><i></i> Local ledger</div>
@@ -961,7 +961,6 @@
 </div>
 
 <style>
-  nav button[data-page="Filament"] .nav-dot { background:#f9c178; }
   .filament-metrics { margin-bottom:16px; }
   .filament-groups { display:grid; gap:12px; }
   .import-item { display:flex; align-items:center; gap:10px; min-width:0; }
