@@ -80,6 +80,7 @@
   let amounts=$state<Record<number,string>>({});
   let file=$state<Attachment|null>(null), removeFile=$state(false);
   let target=$state<Order|null>(null), owner=$state(0), direct=$state(false);
+  let orderNotes=$state('');
   let request=$state(''), orderDate=$state(today()), soldOn=$state(today()), fulfilledOn=$state(today()), paidOn=$state(today());
   let paid=$state(true), fulfilled=$state(true), refund=$state(false), note=$state(''), method=$state<Method>('Cash');
   const catalogue=$derived(ledger.assignments.filter(a=>a.reseller===owner).flatMap(a=>{
@@ -285,7 +286,7 @@
   function newOrder(id=0){
     const active=ledger.resellers.filter(r=>!r.archived);
     owner=active.some(r=>r.id===id)?id:active.length===1?active[0].id:0;
-    quantities={};orderDate=today();request=crypto.randomUUID();direct=false;show('New order');
+    quantities={};orderDate=today();orderNotes='';request=crypto.randomUUID();direct=false;show('New order');
   }
   function repeat(){
     const last=ledger.orders.find(o=>o.reseller===owner);
@@ -350,9 +351,11 @@
         case 'Use filament':
           await write('filament_use',{...stockUse,grams:Math.round((stockUse.kilos??0)*1000)});break;
         case 'New order': {
-          const id=await write('order',{request,reseller:owner,ordered_on:orderDate,items:chosen.map(p=>({product:p.id,qty:quantities[p.id]}))});
+          const id=await write('order',{request,reseller:owner,ordered_on:orderDate,notes:orderNotes,items:chosen.map(p=>({product:p.id,qty:quantities[p.id]}))});
           if(direct)next=id;break;
         }
+        case 'Edit order notes':
+          if(target)await write('order_notes',{id:target.id,notes:orderNotes});break;
         case 'Mark as sold':
           if(target)await write('sale',{id:target.id,sold_on:soldOn,fulfilled_on:fulfilled?fulfilledOn:null,payment:paid?{paid_on:paidOn,method,expected:target.total-target.paid}:null});break;
         case 'Fulfil items':
@@ -475,10 +478,11 @@
       <div class="toolbar"><input placeholder="Find an order" aria-label="Find an order" bind:value={search}>
       {#if history!==null}<button onclick={()=>history=null}>Clear filter</button><span>{ledger.resellers.find(r=>r.id===history)?.business}</span>{/if}</div>
       <section class="panel order-list">
-        {#each ledger.orders.filter(o=>(history===null||o.reseller===history)&&(o.business+' '+o.id+' '+o.items.map(i=>i.name).join(' ')).toLowerCase().includes(search.toLowerCase())) as o (o.id)}
+        {#each ledger.orders.filter(o=>(history===null||o.reseller===history)&&(o.business+' '+o.id+' '+o.items.map(i=>i.name).join(' ')+' '+o.notes).toLowerCase().includes(search.toLowerCase())) as o (o.id)}
           <details>
             <summary><span><strong>{o.business}</strong><small>#{o.id} � {date(o.ordered_on)}{o.sold_on?' � Sold '+date(o.sold_on):''}</small></span><span class="actions"><span class="badge" data-tone={fulfilmentTone[o.status]}>{o.status}</span><span class="badge" data-tone={paymentTone[paymentLabel(o)]}>{paymentLabel(o)}</span></span><strong>{money(o.total)}</strong></summary>
             {#each o.items as i}<div class="line"><span>{i.qty} � {i.name} � {money(i.price)} each</span><small>{i.fulfilled}/{i.qty} fulfilled</small></div>{/each}
+            {#if o.notes}<div class="line"><div><strong>Order notes</strong><div style="white-space: pre-wrap; overflow-wrap: anywhere">{o.notes}</div></div></div>{/if}
             {#each ledger.payments.filter(p=>p.lines.some(l=>l.order_id===o.id)) as p}
               <div class="line"><span>{p.amount<0?'Refund':'Payment'} � {date(p.paid_on)} � {p.method}{p.note?' � '+p.note:''}</span><strong>{money(p.lines.find(l=>l.order_id===o.id)?.amount??0)}</strong></div>
             {/each}
@@ -487,6 +491,7 @@
                 <select aria-label="Production status" value={o.status} onchange={event=>status(o,event.currentTarget.value)}><option>Ordered</option><option>Printing</option><option>Ready</option></select>
                 <button onclick={()=>fulfil(o)}>Fulfil items</button>
               {/if}
+              <button onclick={()=>{target=o;orderNotes=o.notes;show('Edit order notes');}}>{o.notes?'Edit notes':'Add notes'}</button>
               <button onclick={()=>payment(o)}>Payment or refund</button>
               {#if !o.sold_on}<button class="primary green" onclick={()=>sale(o)}>Mark as sold</button>{/if}
               <span class="balance">Remaining <strong>{money(o.total-o.paid)}</strong></span>
@@ -893,7 +898,11 @@
               </article>
             {:else}<p>{owner?'No active products are assigned to this reseller.':'Select a reseller to see their catalogue.'}</p>{/each}
           </div>
+          <label>Order notes <textarea rows="3" bind:value={orderNotes}></textarea></label>
           <label class="check"><input type="checkbox" bind:checked={direct}> Continue to sale confirmation</label>
+        {:else if editor==='Edit order notes'&&target}
+          <p>Order #{target.id} for {target.business}</p>
+          <label>Order notes <textarea rows="4" bind:value={orderNotes}></textarea></label>
         {:else if editor==='Mark as sold'&&target}
           <div class="sale-total"><span>{target.business} � Remaining balance</span><strong>{money(target.total-target.paid)}</strong></div>
           <div class="fields">
