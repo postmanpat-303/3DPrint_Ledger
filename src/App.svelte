@@ -297,6 +297,15 @@
     quantities=Object.fromEntries(items.map(i=>[i.product,i.qty]));
     teamQuantities=Object.fromEntries(items.map(i=>[i.product,{...i.teams}]));
   }
+  function canCorrectOrder(o:Order){
+    return !o.sold_on&&o.status!=='Fulfilled'&&o.items.every(i=>i.fulfilled===0)
+      &&!ledger.payments.some(p=>p.lines.some(line=>line.order_id===o.id));
+  }
+  function editOrder(o:Order){
+    target=o;orderDate=o.ordered_on;orderNotes=o.notes;
+    quantities=Object.fromEntries(o.items.map(i=>[i.product,i.qty]));
+    show('Edit order');
+  }
   function sale(o:Order){target=o;soldOn=today();fulfilledOn=today();paidOn=today();paid=o.total>o.paid;fulfilled=o.status!=='Fulfilled';method=o.method;show('Mark as sold');}
   function fulfil(o:Order){target=o;fulfilledOn=today();quantities={};show('Fulfil items');}
   function payer(id:number){owner=id;amounts={};method=ledger.resellers.find(r=>r.id===id)?.method??'Cash';}
@@ -371,6 +380,11 @@
           const id=await write('order',{request,reseller:owner,ordered_on:orderDate,notes:orderNotes,items});
           if(direct)next=id;break;
         }
+        case 'Edit order':
+          if(target)await write('edit_order',{id:target.id,ordered_on:orderDate,notes:orderNotes,
+            items:target.items.map(i=>({product:i.product,qty:quantities[i.product]}))});break;
+        case 'Delete order':
+          if(target)await write('delete_order',{id:target.id});break;
         case 'Edit order notes':
           if(target)await write('order_notes',{id:target.id,notes:orderNotes});break;
         case 'Mark as sold':
@@ -382,7 +396,7 @@
         case 'Restore backup':
           notice='Restored. Safety copy: '+await invoke<string>('restore_backup',{file:restorePath.trim()});photos={};break;
       }
-      const restored=editor==='Restore backup';close();if(!restored)notice='Saved.';
+      const restored=editor==='Restore backup', deleted=editor==='Delete order';close();if(!restored)notice=deleted?'Order deleted.':'Saved.';
       await refresh();if(restored){folder=ledger.settings.backup_folder||'';rateInput=savedRate===null?'':String(savedRate);}
       const order=ledger.orders.find(o=>o.id===next);if(order)sale(order);
     }catch(e){fail(e);}finally{busy=false;}
@@ -512,7 +526,12 @@
                 <select aria-label="Production status" value={o.status} onchange={event=>status(o,event.currentTarget.value)}><option>Ordered</option><option>Printing</option><option>Ready</option></select>
                 <button onclick={()=>fulfil(o)}>Fulfil items</button>
               {/if}
-              <button onclick={()=>{target=o;orderNotes=o.notes;show('Edit order notes');}}>{o.notes?'Edit notes':'Add notes'}</button>
+              {#if canCorrectOrder(o)}
+                <button onclick={()=>editOrder(o)}>Edit order</button>
+                <button class="danger" onclick={()=>{target=o;show('Delete order');}}>Delete order</button>
+              {:else}
+                <button onclick={()=>{target=o;orderNotes=o.notes;show('Edit order notes');}}>{o.notes?'Edit notes':'Add notes'}</button>
+              {/if}
               <button onclick={()=>payment(o)}>Payment or refund</button>
               {#if !o.sold_on}<button class="primary green" onclick={()=>sale(o)}>Mark as sold</button>{/if}
               <span class="balance">Remaining <strong>{money(o.total-o.paid)}</strong></span>
@@ -943,6 +962,23 @@
           {/each}
           <label>Order notes <textarea rows="3" bind:value={orderNotes}></textarea></label>
           <label class="check"><input type="checkbox" bind:checked={direct}> Continue to sale confirmation</label>
+        {:else if editor==='Edit order'&&target}
+          <p>Order #{target.id} for {target.business}</p>
+          <label>Order date <input required type="date" bind:value={orderDate}></label>
+          {#each target.items as item (item.product)}
+            <label>{item.name}
+              <input required type="number" step="1" max="100000"
+                min={Math.max(1,Object.values(item.teams??{}).reduce((sum,count)=>sum+count,0))}
+                bind:value={quantities[item.product]}>
+            </label>
+          {/each}
+          <label>Order notes <textarea rows="4" bind:value={orderNotes}></textarea></label>
+        {:else if editor==='Delete order'&&target}
+          <p>Delete order <strong>#{target.id}</strong> for <strong>{target.business}</strong> dated {date(target.ordered_on)}?</p>
+          {#each target.items as item (item.product)}
+            <p>{item.qty} × {item.name}</p>
+          {/each}
+          <p>This will permanently remove the order from the ledger.</p>
         {:else if editor==='Edit order notes'&&target}
           <p>Order #{target.id} for {target.business}</p>
           <label>Order notes <textarea rows="4" bind:value={orderNotes}></textarea></label>
@@ -997,13 +1033,15 @@
       <div class="dialog-footer">
         {#if editor==='New order'}<strong>{money(total)}</strong>{/if}
         <button type="button" onclick={close} disabled={busy}>Cancel</button>
-        <button class="primary" class:green={editor==='Mark as sold'} disabled={busy||(editor==='New order'&&!chosen.length)||(editor==='Record filament'&&movementLimit===0)||(editor==='Import Geeetech order'&&!geeetechOrder)}>{busy?'Saving.':editor==='Mark as sold'?'Confirm sale':editor==='Restore backup'?'Restore ledger':editor==='New order'?'Save order':editor==='Import Geeetech order'?'Save purchase':'Save'}</button>
+        <button class="primary" class:green={editor==='Mark as sold'} class:danger={editor==='Delete order'} disabled={busy||(editor==='New order'&&!chosen.length)||(editor==='Record filament'&&movementLimit===0)||(editor==='Import Geeetech order'&&!geeetechOrder)}>{busy?'Saving.':editor==='Mark as sold'?'Confirm sale':editor==='Restore backup'?'Restore ledger':editor==='Delete order'?'Delete order':editor==='New order'?'Save order':editor==='Import Geeetech order'?'Save purchase':'Save'}</button>
       </div>
     </form>
   </dialog>
 </div>
 
 <style>
+  button.danger { color:var(--error); }
+  button.primary.danger { color:#fff; background:#a02036; }
   .football-teams { padding:8px 12px; border:1px solid var(--border); border-radius:8px; }
   .football-team-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr)); gap:4px 16px; }
   .dialog-content .football-team { gap:8px; }
