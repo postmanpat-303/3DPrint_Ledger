@@ -110,6 +110,7 @@ legend{font-weight:600}
 .assignment input:not([type=checkbox]){width:105px}
 .stepper{display:grid;grid-template-columns:36px 1fr 36px;gap:4px;padding:0 10px 10px}
 .stepper button{padding:5px}
-.stepper input{text-align:center;width:100%}
+.stepper input{text-align:center;width:100%;padding-inline:3px;appearance:textfield;font-variant-numeric:tabular-nums}
+.stepper input::-webkit-inner-spin-button,.stepper input::-webkit-outer-spin-button{appearance:none;margin:0}
 .sale-total{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px;background:var(--chip);border-radius:8px}
 @media(max-width:950px){.shell{grid-template-columns:160px minmax(0,1fr)}.metric{padding:10px}.metric strong{font-size:19px}}
