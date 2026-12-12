@@ -118,9 +118,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          if gh release view v0.1.2-preview.1 >/dev/null 2>&1; then
+          if gh release view v0.1.3-preview.1 >/dev/null 2>&1; then
             exit 0
           fi
-          gh release create v0.1.2-preview.1 packages/Windows-x64/*.exe packages/Linux-x64/*.deb packages/screenshots/*.png \
-            --target "$GITHUB_SHA" --prerelease --title "3DPrint Ledger 0.1.2 Preview" \
-            --notes "Ledger now opens on Orders. The sidebar follows the day-to-day workflow and adds miniature 3D-printed icons for all nine sections. Includes a Windows x64 installer and a Debian x64 package."
+          gh release create v0.1.3-preview.1 packages/Windows-x64/*.exe packages/Linux-x64/*.deb packages/screenshots/*.png \
+            --target "$GITHUB_SHA" --prerelease --title "3DPrint Ledger 0.1.3 Preview" \
+            --notes "Sport Telefon orders can now record quantities by football team, with home-colour swatches alongside the club names. Correct the date, quantity or notes on an unused order, or delete an unused duplicate after confirmation. Includes Windows and Debian x64 packages."
