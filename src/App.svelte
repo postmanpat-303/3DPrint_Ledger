@@ -916,29 +916,31 @@
                   <input aria-label={p.name+' quantity'} type="number" min="0" max="100000" step="1" bind:value={quantities[p.id]} placeholder="0">
                   <button type="button" aria-label={'Add one '+p.name} onclick={()=>quantities[p.id]=Math.min(100000,(quantities[p.id]||0)+1)}>+</button>
                 </div>
-                {#if isSportTelefon(p.name)}
-                  <details class="football-teams">
-                    <summary>Football teams</summary>
-                    <small>Enter quantities by team within the box total above.</small>
-                    {#each footballTeams as [team, colours] (team)}
-                      <label class="football-team">
-                        <span>{team}
-                          <span class="team-colours" aria-label={colours.map(([colour])=>colour).join(', ')} role="img">
-                            {#each colours as [colour, swatch] (colour)}
-                              <span title={colour} style:background={swatch}></span>
-                            {/each}
-                          </span>
-                        </span>
-                        <input type="number" min="0" max={quantities[p.id]??0} step="1" placeholder="0"
-                          value={teamQuantities[p.id]?.[team]??''}
-                          oninput={event=>{teamQuantities[p.id]={...teamQuantities[p.id],[team]:event.currentTarget.value===''?undefined:event.currentTarget.valueAsNumber};}}>
-                      </label>
-                    {/each}
-                  </details>
-                {/if}
               </article>
             {:else}<p>{owner?'No active products are assigned to this reseller.':'Select a reseller to see their catalogue.'}</p>{/each}
           </div>
+          {#each catalogue.filter(p=>isSportTelefon(p.name)) as p (p.id)}
+          <details class="football-teams">
+            <summary>Football teams · {p.name}</summary>
+            <small>Enter quantities by team within the box total above.</small>
+            <div class="football-team-grid">
+            {#each footballTeams as [team, colours] (team)}
+              <label class="football-team">
+                <span>{team}
+                  <span class="team-colours" aria-label={colours.map(([colour])=>colour).join(', ')} role="img">
+                    {#each colours as [colour, swatch] (colour)}
+                      <span title={colour} style:background={swatch}></span>
+                    {/each}
+                  </span>
+                </span>
+                <input type="number" min="0" max={quantities[p.id]??0} step="1" placeholder="0"
+                  value={teamQuantities[p.id]?.[team]??''}
+                  oninput={event=>{teamQuantities[p.id]={...teamQuantities[p.id],[team]:event.currentTarget.value===''?undefined:event.currentTarget.valueAsNumber};}}>
+              </label>
+            {/each}
+            </div>
+          </details>
+          {/each}
           <label>Order notes <textarea rows="3" bind:value={orderNotes}></textarea></label>
           <label class="check"><input type="checkbox" bind:checked={direct}> Continue to sale confirmation</label>
         {:else if editor==='Edit order notes'&&target}
@@ -1002,7 +1004,9 @@
 </div>
 
 <style>
-  .football-teams { padding:8px 12px; }
+  .football-teams { padding:8px 12px; border:1px solid var(--border); border-radius:8px; }
+  .football-team-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr)); gap:4px 16px; }
+  .dialog-content .football-team { gap:8px; }
   .football-teams summary { padding:4px 0; cursor:pointer; display:block; list-style:revert; }
   .football-team { display:grid; grid-template-columns:minmax(0,1fr) 64px; align-items:center; gap:8px; margin-top:6px; }
   .team-colours { display:inline-flex; gap:3px; margin-left:3px; vertical-align:middle; }
