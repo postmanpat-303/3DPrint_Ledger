@@ -6,6 +6,7 @@
   import type { Ledger,Reseller,Product,Order,Expense,Attachment,Method,FilamentKind,FilamentLot,Printer } from './types';
   import { geeetechClipboardHtml,parseGeeetechOrder } from './geeetech';
   import { readSlicedPlate,printElectricity,printDuration,SlicedPlateChoice } from './sliced-file';
+  import { footballTeams, isSportTelefon } from './football-teams';
   import { printerSpecs,printerSpecsForLink } from './printer-specs';
 
   const pages=['Orders','Overview','Resellers','Products','Filament','Printers','Expenses','Reports','Settings'] as const;
@@ -81,6 +82,7 @@
   let file=$state<Attachment|null>(null), removeFile=$state(false);
   let target=$state<Order|null>(null), owner=$state(0), direct=$state(false);
   let orderNotes=$state('');
+  let teamQuantities=$state<Record<number,Record<string,number|undefined>>>({});
   let request=$state(''), orderDate=$state(today()), soldOn=$state(today()), fulfilledOn=$state(today()), paidOn=$state(today());
   let paid=$state(true), fulfilled=$state(true), refund=$state(false), note=$state(''), method=$state<Method>('Cash');
   const catalogue=$derived(ledger.assignments.filter(a=>a.reseller===owner).flatMap(a=>{
@@ -286,11 +288,23 @@
   function newOrder(id=0){
     const active=ledger.resellers.filter(r=>!r.archived);
     owner=active.some(r=>r.id===id)?id:active.length===1?active[0].id:0;
-    quantities={};orderDate=today();orderNotes='';request=crypto.randomUUID();direct=false;show('New order');
+    quantities={};teamQuantities={};orderDate=today();orderNotes='';request=crypto.randomUUID();direct=false;show('New order');
   }
   function repeat(){
     const last=ledger.orders.find(o=>o.reseller===owner);
-    if(last)quantities=Object.fromEntries(last.items.filter(i=>catalogue.some(p=>p.id===i.product)).map(i=>[i.product,i.qty]));
+    if(!last)return;
+    const items=last.items.filter(i=>catalogue.some(p=>p.id===i.product));
+    quantities=Object.fromEntries(items.map(i=>[i.product,i.qty]));
+    teamQuantities=Object.fromEntries(items.map(i=>[i.product,{...i.teams}]));
+  }
+  function canCorrectOrder(o:Order){
+    return !o.sold_on&&o.status!=='Fulfilled'&&o.items.every(i=>i.fulfilled===0)
+      &&!ledger.payments.some(p=>p.lines.some(line=>line.order_id===o.id));
+  }
+  function editOrder(o:Order){
+    target=o;orderDate=o.ordered_on;orderNotes=o.notes;
+    quantities=Object.fromEntries(o.items.map(i=>[i.product,i.qty]));
+    show('Edit order');
   }
   function sale(o:Order){target=o;soldOn=today();fulfilledOn=today();paidOn=today();paid=o.total>o.paid;fulfilled=o.status!=='Fulfilled';method=o.method;show('Mark as sold');}
   function fulfil(o:Order){target=o;fulfilledOn=today();quantities={};show('Fulfil items');}
@@ -351,9 +365,26 @@
         case 'Use filament':
           await write('filament_use',{...stockUse,grams:Math.round((stockUse.kilos??0)*1000)});break;
         case 'New order': {
-          const id=await write('order',{request,reseller:owner,ordered_on:orderDate,notes:orderNotes,items:chosen.map(p=>({product:p.id,qty:quantities[p.id]}))});
+          const items=catalogue.map(p=>{
+            const qty=quantities[p.id]??0;
+            const teams=isSportTelefon(p.name)
+              ? Object.fromEntries(Object.entries(teamQuantities[p.id]??{}).filter(([,count])=>count!==undefined&&count!==0))
+              : {};
+            const counts=Object.values(teams);
+            if(counts.some(count=>!Number.isInteger(count)||(count??0)<1)
+              || counts.reduce<number>((sum,count)=>sum+(count??0),0)>qty){
+              throw new Error('Football team quantities cannot exceed the total Sport Telefon boxes.');
+            }
+            return {product:p.id,qty,teams};
+          }).filter(item=>item.qty>0);
+          const id=await write('order',{request,reseller:owner,ordered_on:orderDate,notes:orderNotes,items});
           if(direct)next=id;break;
         }
+        case 'Edit order':
+          if(target)await write('edit_order',{id:target.id,ordered_on:orderDate,notes:orderNotes,
+            items:target.items.map(i=>({product:i.product,qty:quantities[i.product]}))});break;
+        case 'Delete order':
+          if(target)await write('delete_order',{id:target.id});break;
         case 'Edit order notes':
           if(target)await write('order_notes',{id:target.id,notes:orderNotes});break;
         case 'Mark as sold':
@@ -365,7 +396,7 @@
         case 'Restore backup':
           notice='Restored. Safety copy: '+await invoke<string>('restore_backup',{file:restorePath.trim()});photos={};break;
       }
-      const restored=editor==='Restore backup';close();if(!restored)notice='Saved.';
+      const restored=editor==='Restore backup', deleted=editor==='Delete order';close();if(!restored)notice=deleted?'Order deleted.':'Saved.';
       await refresh();if(restored){folder=ledger.settings.backup_folder||'';rateInput=savedRate===null?'':String(savedRate);}
       const order=ledger.orders.find(o=>o.id===next);if(order)sale(order);
     }catch(e){fail(e);}finally{busy=false;}
@@ -478,10 +509,14 @@
       <div class="toolbar"><input placeholder="Find an order" aria-label="Find an order" bind:value={search}>
       {#if history!==null}<button onclick={()=>history=null}>Clear filter</button><span>{ledger.resellers.find(r=>r.id===history)?.business}</span>{/if}</div>
       <section class="panel order-list">
-        {#each ledger.orders.filter(o=>(history===null||o.reseller===history)&&(o.business+' '+o.id+' '+o.items.map(i=>i.name).join(' ')+' '+o.notes).toLowerCase().includes(search.toLowerCase())) as o (o.id)}
+        {#each ledger.orders.filter(o=>(history===null||o.reseller===history)&&(o.business+' '+o.id+' '+o.items.map(i=>i.name+' '+Object.keys(i.teams??{}).join(' ')).join(' ')+' '+o.notes).toLowerCase().includes(search.toLowerCase())) as o (o.id)}
           <details>
             <summary><span><strong>{o.business}</strong><small>#{o.id} � {date(o.ordered_on)}{o.sold_on?' � Sold '+date(o.sold_on):''}</small></span><span class="actions"><span class="badge" data-tone={fulfilmentTone[o.status]}>{o.status}</span><span class="badge" data-tone={paymentTone[paymentLabel(o)]}>{paymentLabel(o)}</span></span><strong>{money(o.total)}</strong></summary>
-            {#each o.items as i}<div class="line"><span>{i.qty} � {i.name} � {money(i.price)} each</span><small>{i.fulfilled}/{i.qty} fulfilled</small></div>{/each}
+            {#each o.items as i}<div class="line"><span>{i.qty} � {i.name} � {money(i.price)} each</span><small>{i.fulfilled}/{i.qty} fulfilled</small></div>
+              {#if Object.keys(i.teams??{}).length}
+                <div class="line"><small>{Object.entries(i.teams??{}).map(([team,count])=>count+' × '+team).join(' · ')}</small></div>
+              {/if}
+            {/each}
             {#if o.notes}<div class="line"><div><strong>Order notes</strong><div style="white-space: pre-wrap; overflow-wrap: anywhere">{o.notes}</div></div></div>{/if}
             {#each ledger.payments.filter(p=>p.lines.some(l=>l.order_id===o.id)) as p}
               <div class="line"><span>{p.amount<0?'Refund':'Payment'} � {date(p.paid_on)} � {p.method}{p.note?' � '+p.note:''}</span><strong>{money(p.lines.find(l=>l.order_id===o.id)?.amount??0)}</strong></div>
@@ -491,7 +526,12 @@
                 <select aria-label="Production status" value={o.status} onchange={event=>status(o,event.currentTarget.value)}><option>Ordered</option><option>Printing</option><option>Ready</option></select>
                 <button onclick={()=>fulfil(o)}>Fulfil items</button>
               {/if}
-              <button onclick={()=>{target=o;orderNotes=o.notes;show('Edit order notes');}}>{o.notes?'Edit notes':'Add notes'}</button>
+              {#if canCorrectOrder(o)}
+                <button onclick={()=>editOrder(o)}>Edit order</button>
+                <button class="danger" onclick={()=>{target=o;show('Delete order');}}>Delete order</button>
+              {:else}
+                <button onclick={()=>{target=o;orderNotes=o.notes;show('Edit order notes');}}>{o.notes?'Edit notes':'Add notes'}</button>
+              {/if}
               <button onclick={()=>payment(o)}>Payment or refund</button>
               {#if !o.sold_on}<button class="primary green" onclick={()=>sale(o)}>Mark as sold</button>{/if}
               <span class="balance">Remaining <strong>{money(o.total-o.paid)}</strong></span>
@@ -881,7 +921,7 @@
           {#if expense.receipt}<label class="check"><input type="checkbox" bind:checked={removeFile}> Remove current receipt</label>{/if}
         {:else if editor==='New order'}
           <div class="fields">
-            <label>Reseller <select bind:value={owner} onchange={()=>quantities={}}><option value={0} disabled>Select a reseller</option>{#each ledger.resellers.filter(r=>!r.archived) as r}<option value={r.id}>{r.business} � {r.person}</option>{/each}</select></label>
+            <label>Reseller <select bind:value={owner} onchange={()=>{quantities={};teamQuantities={};}}><option value={0} disabled>Select a reseller</option>{#each ledger.resellers.filter(r=>!r.archived) as r}<option value={r.id}>{r.business} � {r.person}</option>{/each}</select></label>
             <label>Order date <input required type="date" bind:value={orderDate}></label>
           </div>
           {#if owner}<div><button type="button" disabled={!ledger.orders.some(o=>o.reseller===owner)} onclick={repeat}>Repeat last order</button></div>{/if}
@@ -898,8 +938,47 @@
               </article>
             {:else}<p>{owner?'No active products are assigned to this reseller.':'Select a reseller to see their catalogue.'}</p>{/each}
           </div>
+          {#each catalogue.filter(p=>isSportTelefon(p.name)) as p (p.id)}
+          <details class="football-teams">
+            <summary>Football teams · {p.name}</summary>
+            <small>Enter quantities by team within the box total above.</small>
+            <div class="football-team-grid">
+            {#each footballTeams as [team, colours] (team)}
+              <label class="football-team">
+                <span>{team}
+                  <span class="team-colours" aria-label={colours.map(([colour])=>colour).join(', ')} role="img">
+                    {#each colours as [colour, swatch] (colour)}
+                      <span title={colour} style:background={swatch}></span>
+                    {/each}
+                  </span>
+                </span>
+                <input type="number" min="0" max={quantities[p.id]??0} step="1" placeholder="0"
+                  value={teamQuantities[p.id]?.[team]??''}
+                  oninput={event=>{teamQuantities[p.id]={...teamQuantities[p.id],[team]:event.currentTarget.value===''?undefined:event.currentTarget.valueAsNumber};}}>
+              </label>
+            {/each}
+            </div>
+          </details>
+          {/each}
           <label>Order notes <textarea rows="3" bind:value={orderNotes}></textarea></label>
           <label class="check"><input type="checkbox" bind:checked={direct}> Continue to sale confirmation</label>
+        {:else if editor==='Edit order'&&target}
+          <p>Order #{target.id} for {target.business}</p>
+          <label>Order date <input required type="date" bind:value={orderDate}></label>
+          {#each target.items as item (item.product)}
+            <label>{item.name}
+              <input required type="number" step="1" max="100000"
+                min={Math.max(1,Object.values(item.teams??{}).reduce((sum,count)=>sum+count,0))}
+                bind:value={quantities[item.product]}>
+            </label>
+          {/each}
+          <label>Order notes <textarea rows="4" bind:value={orderNotes}></textarea></label>
+        {:else if editor==='Delete order'&&target}
+          <p>Delete order <strong>#{target.id}</strong> for <strong>{target.business}</strong> dated {date(target.ordered_on)}?</p>
+          {#each target.items as item (item.product)}
+            <p>{item.qty} × {item.name}</p>
+          {/each}
+          <p>This will permanently remove the order from the ledger.</p>
         {:else if editor==='Edit order notes'&&target}
           <p>Order #{target.id} for {target.business}</p>
           <label>Order notes <textarea rows="4" bind:value={orderNotes}></textarea></label>
@@ -954,13 +1033,22 @@
       <div class="dialog-footer">
         {#if editor==='New order'}<strong>{money(total)}</strong>{/if}
         <button type="button" onclick={close} disabled={busy}>Cancel</button>
-        <button class="primary" class:green={editor==='Mark as sold'} disabled={busy||(editor==='New order'&&!chosen.length)||(editor==='Record filament'&&movementLimit===0)||(editor==='Import Geeetech order'&&!geeetechOrder)}>{busy?'Saving.':editor==='Mark as sold'?'Confirm sale':editor==='Restore backup'?'Restore ledger':editor==='New order'?'Save order':editor==='Import Geeetech order'?'Save purchase':'Save'}</button>
+        <button class="primary" class:green={editor==='Mark as sold'} class:danger={editor==='Delete order'} disabled={busy||(editor==='New order'&&!chosen.length)||(editor==='Record filament'&&movementLimit===0)||(editor==='Import Geeetech order'&&!geeetechOrder)}>{busy?'Saving.':editor==='Mark as sold'?'Confirm sale':editor==='Restore backup'?'Restore ledger':editor==='Delete order'?'Delete order':editor==='New order'?'Save order':editor==='Import Geeetech order'?'Save purchase':'Save'}</button>
       </div>
     </form>
   </dialog>
 </div>
 
 <style>
+  button.danger { color:var(--error); }
+  button.primary.danger { color:#fff; background:#a02036; }
+  .football-teams { padding:8px 12px; border:1px solid var(--border); border-radius:8px; }
+  .football-team-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr)); gap:4px 16px; }
+  .dialog-content .football-team { gap:8px; }
+  .football-teams summary { padding:4px 0; cursor:pointer; display:block; list-style:revert; }
+  .football-team { display:grid; grid-template-columns:minmax(0,1fr) 64px; align-items:center; gap:8px; margin-top:6px; }
+  .team-colours { display:inline-flex; gap:3px; margin-left:3px; vertical-align:middle; }
+  .team-colours span { width:13px; height:13px; border:1px solid #8792a0; border-radius:3px; }
   .filament-metrics { margin-bottom:16px; }
   .filament-groups { display:grid; gap:12px; }
   .import-item { display:flex; align-items:center; gap:10px; min-width:0; }

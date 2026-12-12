@@ -119,6 +119,8 @@ struct Order {
 struct Item {
     product: i64,
     qty: i64,
+    #[serde(default)]
+    teams: std::collections::BTreeMap<String, i64>,
 }
 #[derive(Deserialize)]
 struct Sale {
@@ -432,7 +434,9 @@ pub async fn mutate(db: &SqlitePool, action: &str, data: Value) -> Result<i64> {
                 return Err("This reseller is archived.".into());
             }
             let id = sqlx::query(
-                "INSERT INTO orders(request,reseller,ordered_on,notes) VALUES(?,?,?,?)",
+                "INSERT INTO orders(id,request,reseller,ordered_on,notes)
+                 SELECT MAX(COALESCE((SELECT MAX(id) FROM orders),0),
+                            COALESCE((SELECT MAX(entity) FROM audit WHERE action='delete_order'),0))+1,?,?,?,?",
             )
             .bind(required(&o.request)?)
             .bind(o.reseller)
@@ -445,15 +449,93 @@ pub async fn mutate(db: &SqlitePool, action: &str, data: Value) -> Result<i64> {
                 let (name, price): (String,i64) = sqlx::query_as("SELECT p.name,COALESCE(a.price,p.price) FROM reseller_products a
                     JOIN products p ON p.id=a.product WHERE a.reseller=? AND a.product=? AND NOT p.archived")
                     .bind(o.reseller).bind(item.product).fetch_one(&mut *tx).await?;
-                sqlx::query("INSERT INTO order_items VALUES(?,?,?,?,?)")
+                if !item.teams.is_empty() {
+                    let product_name = name.to_ascii_lowercase();
+                    let team_total = item.teams.iter().try_fold(0i64, |total, (team, qty)| {
+                        if team.trim().is_empty() || team.len() > 80 || *qty <= 0 {
+                            return None;
+                        }
+                        total.checked_add(*qty)
+                    });
+                    if !product_name.contains("sport")
+                        || !product_name.contains("telefon")
+                        || !team_total.is_some_and(|total| total <= item.qty)
+                    {
+                        return Err(
+                            "Check the football team quantities for the Sport Telefon boxes."
+                                .into(),
+                        );
+                    }
+                }
+                sqlx::query("INSERT INTO order_items(order_id,product,name,qty,price,teams) VALUES(?,?,?,?,?,?)")
                     .bind(id)
                     .bind(item.product)
                     .bind(name)
                     .bind(item.qty)
                     .bind(price)
+                    .bind(serde_json::to_string(&item.teams)?)
                     .execute(&mut *tx)
                     .await?;
             }
+            id
+        }
+        "edit_order" | "delete_order" => {
+            let id = data["id"].as_i64().ok_or("Missing order.")?;
+            let snapshot: String = sqlx::query_scalar(
+                "SELECT json_object('reseller',reseller,'ordered_on',ordered_on,'status',status,'notes',notes,
+                    'items',json((SELECT json_group_array(json_object(
+                        'product',product,'name',name,'qty',qty,'price',price,'teams',json(teams)))
+                        FROM order_items WHERE order_id=orders.id)))
+                 FROM orders WHERE id=? AND sold_on IS NULL AND status <> 'Fulfilled'
+                    AND NOT EXISTS (SELECT 1 FROM fulfilments WHERE order_id=orders.id)
+                    AND NOT EXISTS (SELECT 1 FROM payment_allocations WHERE order_id=orders.id)
+                    AND NOT EXISTS (SELECT 1 FROM sale_filament WHERE order_id=orders.id)",
+            )
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or("This order is missing or already has recorded sale, payment or fulfilment activity.")?;
+
+            if action == "delete_order" {
+                sqlx::query("DELETE FROM order_items WHERE order_id=?")
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+                sqlx::query("DELETE FROM orders WHERE id=?")
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+            } else {
+                let ordered_on = data["ordered_on"].as_str().ok_or("Missing order date.")?;
+                let notes = data["notes"].as_str().ok_or("Missing order notes.")?;
+                let items: Vec<Item> = serde_json::from_value(data["items"].clone())?;
+                for item in items {
+                    if !(1..=100_000).contains(&item.qty) {
+                        return Err("Enter a quantity from 1 to 100,000.".into());
+                    }
+                    if sqlx::query(
+                        "UPDATE order_items SET qty=? WHERE order_id=? AND product=?
+                           AND ? >= (SELECT COALESCE(SUM(value),0) FROM json_each(order_items.teams))",
+                    )
+                    .bind(item.qty)
+                    .bind(id)
+                    .bind(item.product)
+                    .bind(item.qty)
+                    .execute(&mut *tx)
+                    .await?
+                    .rows_affected() != 1
+                    {
+                        return Err("An item is missing or its quantity is below the team breakdown.".into());
+                    }
+                }
+                sqlx::query("UPDATE orders SET ordered_on=?,notes=? WHERE id=?")
+                    .bind(date(ordered_on)?)
+                    .bind(notes.trim())
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            audit(&mut tx, action, id, &snapshot).await?;
             id
         }
         "order_notes" => {
@@ -513,7 +595,7 @@ pub async fn mutate(db: &SqlitePool, action: &str, data: Value) -> Result<i64> {
             if let Some(fulfilled_on) = s.fulfilled_on {
                 let items = sqlx::query_as::<_, (i64,i64)>("SELECT product,qty-COALESCE((SELECT SUM(f.qty) FROM fulfilments f WHERE f.order_id=i.order_id AND f.product=i.product),0)
                     FROM order_items i WHERE order_id=?").bind(s.id).fetch_all(&mut *tx).await?.into_iter()
-                    .filter(|&(_,qty)| qty > 0).map(|(product,qty)| Item {product,qty}).collect::<Vec<_>>();
+                    .filter(|&(_,qty)| qty > 0).map(|(product,qty)| Item {product,qty,teams:Default::default()}).collect::<Vec<_>>();
                 if !items.is_empty() {
                     fulfil(
                         &mut tx,
@@ -756,7 +838,7 @@ pub async fn mutate(db: &SqlitePool, action: &str, data: Value) -> Result<i64> {
         }
         _ => return Err("Unknown ledger action.".into()),
     };
-    if action != "payment" && action != "fulfil" {
+    if !["payment", "fulfil", "edit_order", "delete_order"].contains(&action) {
         audit(&mut tx, action, id, "").await?;
     }
     if ["expense", "product", "printer"].contains(&action) {
@@ -782,7 +864,7 @@ pub async fn snapshot(db: &SqlitePool) -> Result<Value> {
       'assignments',json((SELECT json_group_array(json_object('reseller',reseller,'product',product,'price',price)) FROM reseller_products)),
       'orders',json((SELECT json_group_array(json_object('id',id,'reseller',reseller,'business',business,'method',method,
         'ordered_on',ordered_on,'sold_on',sold_on,'notes',notes,'status',status,'total',total,'paid',paid,'items',json((
-            SELECT json_group_array(json_object('product',i.product,'name',i.name,'qty',i.qty,'price',i.price,
+            SELECT json_group_array(json_object('product',i.product,'name',i.name,'qty',i.qty,'price',i.price,'teams',json(i.teams),
               'fulfilled',COALESCE((SELECT SUM(f.qty) FROM fulfilments f WHERE f.order_id=i.order_id AND f.product=i.product),0)))
             FROM order_items i WHERE i.order_id=b.id)))) FROM (SELECT * FROM order_balances ORDER BY ordered_on DESC,id DESC) b)),
       'payments',json((SELECT json_group_array(json_object('id',id,'reseller',reseller,'paid_on',paid_on,'method',method,'amount',amount,'note',note,
