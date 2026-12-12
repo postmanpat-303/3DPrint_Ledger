@@ -5,7 +5,7 @@ const date = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Dublin' }).for
 const product = { id: 1, name: 'Telefon Savings Box', price: 700, photo: null, archived: 0 };
 const buyer = { id: 1, business: 'Sample Stationery', person: 'Alex', method: 'Cash', archived: 0 };
 const item = { product: 1, name: product.name, qty: 6, price: 700, fulfilled: 0 };
-const openOrder = { id: 12, reseller: 1, business: buyer.business, method: 'Cash', ordered_on: date, sold_on: null, status: 'Printing', total: 4200, paid: 0, items: [item] };
+const openOrder = { id: 12, reseller: 1, business: buyer.business, method: 'Cash', ordered_on: date, sold_on: null, status: 'Printing', notes: '', total: 4200, paid: 0, items: [item] };
 const lots = [
   { expense_id: 1, supplier: 'Sample Filament Co.', material: 'PETG', colour: 'Cream', spent_on: date, quantity: 2, spool_grams: 1000, cents: 2546, bought_grams: 2000, remaining_grams: 2000, manual_used_grams: 0 },
   { expense_id: 2, supplier: 'Sample Filament Co.', material: 'PETG', colour: 'Green', spent_on: date, quantity: 2, spool_grams: 1000, cents: 2400, bought_grams: 2000, remaining_grams: 1000, manual_used_grams: 1000 },
@@ -38,6 +38,8 @@ try {
     };
   }, ledger);
   await page.goto('http://127.0.0.1:1420', { waitUntil: 'networkidle' });
+  await page.getByRole('heading', { name: 'Orders', exact: true }).waitFor();
+  await page.getByRole('navigation').getByRole('button', { name: 'Overview' }).click();
   await page.getByRole('heading', { name: 'Production queue' }).waitFor();
   await mkdir('screenshots', { recursive: true });
   await page.screenshot({ path: 'screenshots/workshop-overview.png', animations: 'disabled' });
