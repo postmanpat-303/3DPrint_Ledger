@@ -111,6 +111,8 @@ struct Order {
     request: String,
     reseller: i64,
     ordered_on: String,
+    #[serde(default)]
+    notes: String,
     items: Vec<Item>,
 }
 #[derive(Deserialize)]
@@ -429,13 +431,16 @@ pub async fn mutate(db: &SqlitePool, action: &str, data: Value) -> Result<i64> {
             if !active {
                 return Err("This reseller is archived.".into());
             }
-            let id = sqlx::query("INSERT INTO orders(request,reseller,ordered_on) VALUES(?,?,?)")
-                .bind(required(&o.request)?)
-                .bind(o.reseller)
-                .bind(date(&o.ordered_on)?)
-                .execute(&mut *tx)
-                .await?
-                .last_insert_rowid();
+            let id = sqlx::query(
+                "INSERT INTO orders(request,reseller,ordered_on,notes) VALUES(?,?,?,?)",
+            )
+            .bind(required(&o.request)?)
+            .bind(o.reseller)
+            .bind(date(&o.ordered_on)?)
+            .bind(o.notes.trim())
+            .execute(&mut *tx)
+            .await?
+            .last_insert_rowid();
             for item in o.items {
                 let (name, price): (String,i64) = sqlx::query_as("SELECT p.name,COALESCE(a.price,p.price) FROM reseller_products a
                     JOIN products p ON p.id=a.product WHERE a.reseller=? AND a.product=? AND NOT p.archived")
@@ -448,6 +453,21 @@ pub async fn mutate(db: &SqlitePool, action: &str, data: Value) -> Result<i64> {
                     .bind(price)
                     .execute(&mut *tx)
                     .await?;
+            }
+            id
+        }
+        "order_notes" => {
+            let id = data["id"].as_i64().ok_or("Missing order.")?;
+            let notes = data["notes"].as_str().ok_or("Missing order notes.")?;
+            if sqlx::query("UPDATE orders SET notes=? WHERE id=?")
+                .bind(notes.trim())
+                .bind(id)
+                .execute(&mut *tx)
+                .await?
+                .rows_affected()
+                == 0
+            {
+                return Err("Order not found.".into());
             }
             id
         }
@@ -761,7 +781,7 @@ pub async fn snapshot(db: &SqlitePool) -> Result<Value> {
         'build_volume',build_volume,'measured_watts',measured_watts,'purchase_cents',purchase_cents,'wear_cents',wear_cents,'notes',notes,'photo',photo)) FROM printers)),
       'assignments',json((SELECT json_group_array(json_object('reseller',reseller,'product',product,'price',price)) FROM reseller_products)),
       'orders',json((SELECT json_group_array(json_object('id',id,'reseller',reseller,'business',business,'method',method,
-        'ordered_on',ordered_on,'sold_on',sold_on,'status',status,'total',total,'paid',paid,'items',json((
+        'ordered_on',ordered_on,'sold_on',sold_on,'notes',notes,'status',status,'total',total,'paid',paid,'items',json((
             SELECT json_group_array(json_object('product',i.product,'name',i.name,'qty',i.qty,'price',i.price,
               'fulfilled',COALESCE((SELECT SUM(f.qty) FROM fulfilments f WHERE f.order_id=i.order_id AND f.product=i.product),0)))
             FROM order_items i WHERE i.order_id=b.id)))) FROM (SELECT * FROM order_balances ORDER BY ordered_on DESC,id DESC) b)),
