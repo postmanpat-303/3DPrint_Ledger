@@ -118,9 +118,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          if gh release view v0.1.1-preview.1 >/dev/null 2>&1; then
+          if gh release view v0.1.2-preview.1 >/dev/null 2>&1; then
             exit 0
           fi
-          gh release create v0.1.1-preview.1 packages/Windows-x64/*.exe packages/Linux-x64/*.deb packages/screenshots/*.png \
-            --target "$GITHUB_SHA" --prerelease --title "3DPrint Ledger 0.1.1 Preview" \
-            --notes "Add, edit, or clear notes on any order, including sold orders. Notes appear in order details and can be found with the Orders search. Includes an x64 Windows installer and an x64 Debian package."
+          gh release create v0.1.2-preview.1 packages/Windows-x64/*.exe packages/Linux-x64/*.deb packages/screenshots/*.png \
+            --target "$GITHUB_SHA" --prerelease --title "3DPrint Ledger 0.1.2 Preview" \
+            --notes "Ledger now opens on Orders. The sidebar follows the day-to-day workflow and adds miniature 3D-printed icons for all nine sections. Includes a Windows x64 installer and a Debian x64 package."
