@@ -85,6 +85,15 @@ pub(crate) fn open_update_download(tag: String) -> Result<(), String> {
     }
     let url = format!("{RELEASES}/tag/{safe_tag}");
 
+    open_link(&url)
+}
+
+#[tauri::command]
+pub(crate) fn open_project() -> Result<(), String> {
+    open_link("https://github.com/postmanpat-303/3DPrint_Ledger")
+}
+
+fn open_link(url: &str) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     let mut opener = {
         let mut command = std::process::Command::new("rundll32.exe");
