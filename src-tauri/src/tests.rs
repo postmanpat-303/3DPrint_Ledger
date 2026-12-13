@@ -504,3 +504,61 @@ async fn filament_purchase_tracks_usage_waste_and_bounded_returns() {
         ledger["filament_events"]
     );
 }
+
+#[tokio::test]
+async fn product_estimates_follow_prices_but_sold_items_keep_their_cost() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = store::open(&dir.path().join("live.sqlite")).await.unwrap();
+    let (reseller, product) = fixture(&db).await;
+    let printer = store::mutate(
+        &db,
+        "printer",
+        json!({
+            "name":"Test","model":"Test","printer_url":"","build_volume":"","measured_watts":200,
+            "wear_cents":15,"notes":"","remove_photo":false
+        }),
+    )
+    .await
+    .unwrap();
+    store::mutate(&db, "energy_rate", json!({"rate":3022}))
+        .await
+        .unwrap();
+    store::mutate(
+        &db,
+        "product",
+        json!({
+            "id":product,"name":"Test print","price":1500,"archived":false,"remove_photo":false,
+            "packaging_cents":10,"labour_cents":20,"cost_material":"PETG",
+            "print_estimate":{"printer_id":printer,"plate_seconds":7200,"plate_items":2},
+            "recipes":[{"material":"PETG","colour":"Green","centigrams":10000},
+                       {"material":"PLA","colour":"Green","centigrams":10000}]
+        }),
+    )
+    .await
+    .unwrap();
+    let state = store::snapshot(&db).await.unwrap();
+    assert!(state["unit_costs"][0]["total"].is_null());
+    let buy = |price, day| {
+        json!({
+            "supplier":"Example","category":"Filament","material":"PETG","colour":"green",
+            "spent_on":day,"spool_grams":1000,"quantity":1,"cents":price,"method":"Other","remove_receipt":false
+        })
+    };
+    store::mutate(&db, "expense", buy(2000, "2026-12-01"))
+        .await
+        .unwrap();
+    let id = order(&db, reseller, product, "cost-case").await;
+    store::mutate(
+        &db,
+        "sale",
+        json!({"id":id,"sold_on":"2026-12-02","payment":null,"fulfilled_on":null}),
+    )
+    .await
+    .unwrap();
+    store::mutate(&db, "expense", buy(3000, "2026-12-03"))
+        .await
+        .unwrap();
+    let state = store::snapshot(&db).await.unwrap();
+    assert_eq!(state["unit_costs"][0]["total"], 351);
+    assert_eq!(state["orders"][0]["items"][0]["sale_cost_cents"], 251);
+}

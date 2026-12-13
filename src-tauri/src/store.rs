@@ -85,6 +85,9 @@ struct Product {
     remove_photo: bool,
     recipes: Option<Vec<crate::filament_recipe::RecipeLine>>,
     print_estimate: Option<PrintEstimate>,
+    packaging_cents: Option<i64>,
+    labour_cents: Option<i64>,
+    cost_material: Option<String>,
 }
 #[derive(Deserialize)]
 struct PrintEstimate {
@@ -394,6 +397,17 @@ pub async fn mutate(db: &SqlitePool, action: &str, data: Value) -> Result<i64> {
             .bind(p.archived)
             .bind(p.remove_photo)
             .fetch_one(&mut *tx)
+            .await?;
+            sqlx::query(
+                "UPDATE products SET packaging_cents=COALESCE(?,packaging_cents),
+                 labour_cents=COALESCE(?,labour_cents),cost_material=COALESCE(?,cost_material)
+                 WHERE id=?",
+            )
+            .bind(p.packaging_cents.map(money).transpose()?)
+            .bind(p.labour_cents.map(money).transpose()?)
+            .bind(p.cost_material)
+            .bind(id)
+            .execute(&mut *tx)
             .await?;
             if let Some(lines) = p.recipes {
                 crate::filament_recipe::replace(&mut tx, id, lines).await?;
@@ -916,7 +930,10 @@ pub async fn snapshot(db: &SqlitePool) -> Result<Value> {
     let statement = r#"SELECT json_object(
       'resellers',json((SELECT json_group_array(json_object('id',id,'person',person,'business',business,'address',address,
         'phone',phone,'email',email,'notes',notes,'method',method,'archived',archived)) FROM resellers ORDER BY business)),
-      'products',json((SELECT json_group_array(json_object('id',id,'name',name,'price',price,'photo',photo,'archived',archived)) FROM products)),
+      'products',json((SELECT json_group_array(json_object('id',id,'name',name,'price',price,'photo',photo,'archived',archived,
+        'packaging_cents',packaging_cents,'labour_cents',labour_cents,'cost_material',cost_material)) FROM products)),
+      'unit_costs',json((SELECT json_group_array(json_object('id',id,'filament',filament,
+        'electricity',electricity,'wear',wear,'total',total,'colours',json(COALESCE(colours,'[]')))) FROM product_unit_costs)),
       'filament_recipes',json((SELECT json_group_array(json_object('product_id',product_id,'material',material,'colour',colour,'centigrams',centigrams))
         FROM filament_recipes)),
       'print_estimates',json((SELECT json_group_array(json_object('product_id',product_id,'printer_id',printer_id,
@@ -926,7 +943,7 @@ pub async fn snapshot(db: &SqlitePool) -> Result<Value> {
       'assignments',json((SELECT json_group_array(json_object('reseller',reseller,'product',product,'price',price)) FROM reseller_products)),
       'orders',json((SELECT json_group_array(json_object('id',id,'reseller',reseller,'business',business,'method',method,
         'ordered_on',ordered_on,'sold_on',sold_on,'notes',notes,'status',status,'total',total,'paid',paid,'items',json((
-            SELECT json_group_array(json_object('product',i.product,'name',i.name,'qty',i.qty,'price',i.price,'teams',json(i.teams),
+            SELECT json_group_array(json_object('product',i.product,'name',i.name,'qty',i.qty,'price',i.price,'sale_cost_cents',i.sale_cost_cents,'teams',json(i.teams),
               'fulfilled',COALESCE((SELECT SUM(f.qty) FROM fulfilments f WHERE f.order_id=i.order_id AND f.product=i.product),0)))
             FROM order_items i WHERE i.order_id=b.id)))) FROM (SELECT * FROM order_balances ORDER BY ordered_on DESC,id DESC) b)),
       'payments',json((SELECT json_group_array(json_object('id',id,'reseller',reseller,'paid_on',paid_on,'method',method,'amount',amount,'note',note,

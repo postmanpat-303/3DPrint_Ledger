@@ -1,9 +1,13 @@
 
 export type Method = 'Cash'|'Revolut'|'Other';
 export type Reseller = {id:number; person:string; business:string; address:string; phone:string; email:string; notes:string; method:Method; archived:number};
-export type Product = {id:number; name:string; price:number; photo:number|null; archived:number};
+export type UnitCost = {
+  id:number;filament:number|null;electricity:number|null;wear:number|null;total:number|null;
+  colours:{colour:string;centigrams:number;cents:number|null}[];
+};
+export type Product = {packaging_cents?:number;labour_cents?:number;cost_material?:'PETG'|'PLA'|null;id:number; name:string; price:number; photo:number|null; archived:number};
 export type PrintEstimate = {product_id:number; printer_id:number|null; plate_seconds:number; plate_items:number};
-export type Item = {product:number; name:string; qty:number; price:number; fulfilled:number; teams?:Record<string,number>};
+export type Item = {sale_cost_cents?:number|null;product:number; name:string; qty:number; price:number; fulfilled:number; teams?:Record<string,number>};
 export type Order = {id:number; reseller:number; business:string; method:Method; ordered_on:string; sold_on:string|null; notes:string; status:string; total:number; paid:number; items:Item[]};
 export type Expense = {id:number; category:string; supplier:string; spent_on:string; cents:number; quantity:number; method:Method; receipt:number|null; material:string|null; colour:string|null; spool_grams:number|null; order_reference:string|null; order_total:number|null; supplier_order_id:number|null; stock_image:string|null; stock_photo?:number|null};
 export type SupplierOrder = {id:number; supplier:string; reference:string|null; spent_on:string; subtotal:number; shipping:number; total:number};
@@ -17,7 +21,7 @@ export type FilamentKind = typeof filamentKinds[number];
 export type FilamentEvent = {id:number; expense_id:number; grams:number; kind:FilamentKind; used_on:string; note:string};
 export type FilamentRecipe = {product_id:number;material:'PETG'|'PLA';colour:string;centigrams:number};
 export type Printer = {id:number;name:string;model:string;printer_url:string;build_volume:string;measured_watts:number|null;purchase_cents:number|null;wear_cents:number|null;notes:string;photo:number|null};
-export type Ledger = {resellers:Reseller[]; products:Product[]; assignments:{reseller:number;product:number;price:number|null}[]; orders:Order[]; payments:Receipt[]; expenses:Expense[]; supplier_orders:SupplierOrder[]; filament:FilamentLot[]; filament_events:FilamentEvent[]; filament_recipes:FilamentRecipe[]; printers:Printer[]; print_estimates?:PrintEstimate[]; settings:Record<string,string>};
+export type Ledger = {unit_costs?:UnitCost[];resellers:Reseller[]; products:Product[]; assignments:{reseller:number;product:number;price:number|null}[]; orders:Order[]; payments:Receipt[]; expenses:Expense[]; supplier_orders:SupplierOrder[]; filament:FilamentLot[]; filament_events:FilamentEvent[]; filament_recipes:FilamentRecipe[]; printers:Printer[]; print_estimates?:PrintEstimate[]; settings:Record<string,string>};
 export type Attachment = {mime:string;data:string};
 export const methods = ['Cash','Revolut','Other'] as const;
 export const categories = ['Filament','Printers','Parts','Electricity','Packaging','Delivery','Other'];
