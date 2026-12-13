@@ -118,9 +118,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          if gh release view v0.1.5-preview.1 >/dev/null 2>&1; then
+          if gh release view v0.1.6-preview.1 >/dev/null 2>&1; then
             exit 0
           fi
-          gh release create v0.1.5-preview.1 packages/Windows-x64/*.exe packages/Linux-x64/*.deb packages/screenshots/*.png \
-            --target "$GITHUB_SHA" --prerelease --title "3DPrint Ledger 0.1.5 Preview" \
-            --notes "Edit the colour and image of individual filament purchases, including imported purchases. Correct a mislabelled colour or name an unspecified one from Filament, and add, replace or remove the purchase image. Includes Windows and Debian x64 packages."
+          gh release create v0.1.6-preview.1 packages/Windows-x64/*.exe packages/Linux-x64/*.deb packages/screenshots/*.png \
+            --target "$GITHUB_SHA" --prerelease --title "3DPrint Ledger 0.1.6 Preview" \
+            --notes "See the installed version in the sidebar and check for a newer build from Settings. Filament stock is red when empty, amber below four rolls’ worth, and green from four rolls. Dialogs now use a standard close symbol. Includes Windows and Debian x64 packages."
