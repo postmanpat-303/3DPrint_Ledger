@@ -41,6 +41,8 @@
   let importedSlice=$state('');
   let bedWarning=$state(false);
   let slicing=$state(false);
+  let localSlicer=$state('snapmaker');
+  let localPlate=$state(1);
   let manualSlice=$state(false);
   const usedSlots=$derived(slicedSlots.filter(slot=>slot.grams>0&&slot.grams<=100000));
   const slicedMaterials=$derived([...new Set(usedSlots.map(slot=>slot.material).filter(Boolean))]);
@@ -78,18 +80,23 @@
   const filamentTotal=$derived(filamentStock.reduce((sum,lot)=>sum+lot.remaining_grams,0));
   const filamentValue=$derived(filamentStock.reduce((sum,lot)=>sum+Math.round(lot.cents*(lot.remaining_grams/lot.bought_grams)),0));
   const filamentLow=$derived(filamentGroups.filter(group=>stockLabel(group.lots)!=='In stock').length);
+  function colourCost(line:{material:string;colour:string;grams:string}){
+    const colour=line.colour.trim().toLowerCase();
+    const grams=Number(line.grams.replace(',','.'));
+    const purchase=filamentStock.filter(lot=>lot.material?.trim().toUpperCase()===line.material
+      && lot.colour?.trim().toLowerCase()===colour && lot.bought_grams>0)
+      .sort((a,b)=>b.spent_on.localeCompare(a.spent_on)||b.expense_id-a.expense_id)[0];
+    if(!colour||!Number.isFinite(grams)||grams<=0||!purchase)return null;
+    return grams*purchase.cents/purchase.bought_grams;
+  }
   const recipeFilamentCost=$derived.by(()=>{
     const lines=recipeDraft.filter(line=>line.material===recipeMaterial);
     if(!lines.length)return null;
     let centsPerItem=0;
     for(const line of lines){
-      const colour=line.colour.trim().toLowerCase();
-      const grams=Number(line.grams.replace(',','.'));
-      const purchase=filamentStock.filter(lot=>lot.material?.trim().toUpperCase()===line.material
-        && lot.colour?.trim().toLowerCase()===colour && lot.bought_grams>0)
-        .sort((a,b)=>b.spent_on.localeCompare(a.spent_on)||b.expense_id-a.expense_id)[0];
-      if(!colour||!Number.isFinite(grams)||grams<=0||!purchase)return null;
-      centsPerItem+=grams*purchase.cents/purchase.bought_grams;
+      const cost=colourCost(line);
+      if(cost===null)return null;
+      centsPerItem+=cost;
     }
     return centsPerItem;
   });
@@ -205,32 +212,41 @@
     const picked=input.files?.[0];
     if(!picked||readingSlice)return;
     input.value='';
-    sliceFile=picked;sliceChoices=[];sliceChoice='';importedSlice='';
+    localPlate=1;sliceFile=picked;sliceChoices=[];sliceChoice='';importedSlice='';
     await loadSlice(picked);
   }
   async function sliceLocally(){
     const project=sliceFile;
-    if(!project||readingSlice||!window.confirm('Slice plate 1 with the printer settings saved in this project? Only use trusted files. Nothing will be sent to a printer.'))return;
+    if(!project||readingSlice||!Number.isInteger(localPlate)||localPlate<1||localPlate>255||!window.confirm('Slice plate '+localPlate+' with the printer settings saved in this project? Only use trusted files. Nothing will be sent to a printer.'))return;
     slicing=true;readingSlice=true;error='';
     try{
-      const data=await invoke<ArrayBuffer>('slice_snapmaker',await project.arrayBuffer());
+      const data=await invoke<ArrayBuffer>('slice_3mf',await project.arrayBuffer(),{
+        headers:{'x-slicer':localSlicer,'x-plate':String(localPlate)}
+      });
       if(editor!=='Product'||sliceFile!==project)return;
-      const sliced=new File([data],project.name+' (plate 1).gcode.3mf');
+      const sliced=new File([data],project.name+' (plate '+localPlate+').gcode.3mf');
+      const result=await readSlicedPlate(sliced);
+      if(!result.slots.length||result.manual)throw new Error('No sliced weights returned. Check the printer profile or enter the preview weights.');
+      if(editor!=='Product'||sliceFile!==project)return;
       sliceFile=sliced;
-      await loadSlice(sliced);
+      applySlice(sliced,result);
     }catch(e){if(sliceFile===project)fail(e);}
     finally{slicing=false;readingSlice=false;}
+  }
+  function applySlice(picked:File,result:Awaited<ReturnType<typeof readSlicedPlate>>,plate?:string){
+    const {slots,seconds,manual,bedWarning:warning}=result;
+    bedWarning=!!warning;manualSlice=!!manual;slicedSlots=slots;plateSeconds=seconds;slicedCount=1;
+    importedSlice=picked.name+(plate?' / '+plate.split('/').at(-1):'');
+    sliceChoices=[];sliceChoice='';
+    const materials=[...new Set(slots.map(slot=>slot.material).filter(Boolean))];
+    if(materials.length===1&&(materials[0]==='PETG'||materials[0]==='PLA'))recipeMaterial=materials[0];
   }
   async function loadSlice(picked:File, plate?:string){
     readingSlice=true;slicedSlots=[];manualSlice=false;bedWarning=false;error='';
     try {
-      const {slots,seconds,manual,bedWarning:warning}=await readSlicedPlate(picked,plate);
+      const result=await readSlicedPlate(picked,plate);
       if(editor!=='Product'||sliceFile!==picked)return;
-      bedWarning=!!warning;manualSlice=!!manual;slicedSlots=slots;plateSeconds=seconds;slicedCount=1;
-      importedSlice=picked.name+(plate?' / '+plate.split('/').at(-1):'');
-      sliceChoices=[];sliceChoice='';
-      const materials=[...new Set(slots.map(slot=>slot.material).filter(Boolean))];
-      if(materials.length===1&&(materials[0]==='PETG'||materials[0]==='PLA'))recipeMaterial=materials[0];
+      applySlice(picked,result,plate);
     }catch(e){
       if(editor==='Product'&&sliceFile===picked){
         if(e instanceof SlicedPlateChoice) sliceChoices=e.plates;
@@ -935,7 +951,13 @@
               <div class="line"><strong>Plate weights · {filamentGrams(usedSlots.reduce((sum,slot)=>sum+slot.grams,0))} total</strong>{#if !plateSeconds}<label>Identical items on plate <input type="number" min="1" step="1" bind:value={slicedCount}></label>{/if}</div>
               {#if manualSlice}
                 {#if navigator.userAgent.includes('Windows')}
-                  <button type="button" disabled={readingSlice} onclick={sliceLocally}>{slicing?'Slicing plate 1…':'Slice plate 1 with Snapmaker Orca'}</button>
+                  <div class="line">
+                    <label>Installed slicer <select disabled={readingSlice} bind:value={localSlicer}>
+                      <option value="snapmaker">Snapmaker Orca</option><option value="bambu">Bambu Studio</option><option value="orca">OrcaSlicer</option>
+                    </select></label>
+                    <label>Plate number <input disabled={readingSlice} type="number" min="1" max="255" step="1" bind:value={localPlate}></label>
+                    <button type="button" disabled={readingSlice||!Number.isInteger(localPlate)||localPlate<1||localPlate>255} onclick={sliceLocally}>{slicing?'Slicing…':'Calculate from project'}</button>
+                  </div>
                 {/if}
                 <p>This project contains filament settings but no readable sliced weights. Enter grams from the slicer preview for one plate, leaving unused slots at zero. For automatic import, export the sliced plate as G-code or .gcode.3mf.</p>
               {/if}
@@ -958,10 +980,13 @@
             <label>Recipe material <select bind:value={recipeMaterial}>{#each recipeMaterials as material}<option>{material}</option>{/each}</select></label>
             {#each recipeDraft as line,index}
               {#if line.material===recipeMaterial}
+                {@const costPerColour=colourCost(line)}
                 <div class="line recipe-line">
                   {#if line.swatch}<i class="slice-swatch" style:background={line.swatch}></i>{/if}
                   <label>{line.slot?'Colour of slot '+line.slot:'Colour'} <input required maxlength="100" list="stock-colours" bind:value={line.colour}></label>
-                  <label>Grams <input required inputmode="decimal" bind:value={line.grams}></label>
+                  <label>Grams <input required inputmode="decimal" bind:value={line.grams}>
+                    {#if costPerColour!==null}<small>{money(costPerColour)} per item</small>{/if}
+                  </label>
                   <button type="button" onclick={()=>recipeDraft.splice(index,1)}>Remove</button>
                 </div>
               {/if}
