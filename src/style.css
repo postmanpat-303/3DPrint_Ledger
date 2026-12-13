@@ -156,3 +156,11 @@ nav [data-page="About"] .nav-print:before{content:"i";border:2px solid currentCo
 .about summary{cursor:pointer;color:var(--accent);padding:10px 0}
 .about input{margin-top:12px;width:100%}
 .about ul{max-height:230px;overflow:auto;padding-left:22px;overflow-wrap:anywhere}
+
+.brand .mark{flex:0 0 32px;height:32px}
+.brand{gap:7px;margin-inline:1px}
+.brand small{font-size:10px}
+.about .line{padding:0;border:0}
+html:has(.shell.dark){color-scheme:dark}
+html:has(.shell){scroll-padding-top:42px}
+.shell .window-bar :focus-visible{outline:2px solid white;outline-offset:-4px}

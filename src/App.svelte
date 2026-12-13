@@ -2,7 +2,7 @@
 <script lang="ts">
   import WindowBar from './WindowBar.svelte';
   import { onMount, tick } from 'svelte';
-  import { invoke } from '@tauri-apps/api/core';
+  import { invoke, isTauri } from '@tauri-apps/api/core';
   import { methods,categories,today,money,euro,date,cents,filamentRates,parseSupplierOrder,filamentGrams,filamentKilograms,filamentKinds,groupFilament } from './types';
   import type { Ledger,Reseller,Product,Order,Expense,Attachment,Method,FilamentKind,FilamentLot,Printer } from './types';
   import { geeetechClipboardHtml,parseGeeetechOrder } from './geeetech';
@@ -71,7 +71,7 @@
   const credits=__LEDGER_CREDITS__;
   const repository='https://github.com/postmanpat-303/3DPrint_Ledger';
   function openProject(event:MouseEvent){
-    if('__TAURI_INTERNALS__' in window){
+    if(isTauri()){
       event.preventDefault();
       invoke('open_project').catch(fail);
     }
@@ -856,7 +856,7 @@
       </section>
       <section class="panel settings about">
         <h2>Credits</h2>
-        <p>Built with contributions from the open-source communities behind these projects.</p>
+        <p>3DPrint Ledger is maintained by postmanpat-303. Thanks to the developers and contributors behind these projects.</p>
         <h3>Desktop and interface</h3>
         <p>Rust, Tauri, Svelte, TypeScript, Vite and Node.js. The interface uses Microsoft Edge WebView2 on Windows and WebKitGTK on Linux.</p>
         <h3>Storage and accounting</h3>
