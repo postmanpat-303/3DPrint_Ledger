@@ -82,7 +82,7 @@ jobs:
             find "$LEDGER_SMOKE_HOME" -maxdepth 4 -type f -print
             exit 1
           '
-      - name: Capture the README screenshots
+      - name: Capture release screenshots
         if: runner.os == 'Linux'
         run: |
           npm install --no-save --package-lock=false playwright@1.58.2
@@ -113,14 +113,20 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: packages
-      - name: Publish preview
+      - uses: actions/checkout@v4
+      - name: Publish or refresh preview page
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          if gh release view v0.1.4-preview.1 >/dev/null 2>&1; then
-            exit 0
+          tag=v0.1.4-preview.1
+          sed "s|__ASSETS__|https://github.com/${GH_REPO}/releases/download/${tag}|g" \
+            docs/preview-release.md > release-notes.md
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" packages/screenshots/*.png --clobber
+            gh release edit "$tag" --notes-file release-notes.md
+          else
+            gh release create "$tag" packages/Windows-x64/*.exe packages/Linux-x64/*.deb packages/screenshots/*.png \
+              --target "$GITHUB_SHA" --prerelease --title "3DPrint Ledger 0.1.4 Preview" \
+              --notes-file release-notes.md
           fi
-          gh release create v0.1.4-preview.1 packages/Windows-x64/*.exe packages/Linux-x64/*.deb packages/screenshots/*.png \
-            --target "$GITHUB_SHA" --prerelease --title "3DPrint Ledger 0.1.4 Preview" \
-            --notes "Sport Telefon box totals and prices now update automatically as football team quantities change. Quantity fields display multi-digit counts clearly. Includes Windows and Debian x64 packages."
