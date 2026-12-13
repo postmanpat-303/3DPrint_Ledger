@@ -75,10 +75,7 @@ jobs:
               kill -0 "$pid"
               if [ -s "$XDG_DATA_HOME/ie.ledger.print3d/ledger.sqlite" ]; then
                 echo "Installed app created a local SQLite ledger"
-                gh release edit v0.1.6-preview.1 --prerelease=false --latest --title "3DPrint Ledger 0.1.6"
-            test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = v0.1.6-preview.1
-            gh release view v0.1.6-preview.1 --json isPrerelease,assets
-            exit 0
+                exit 0
               fi
               sleep 1
             done
@@ -116,7 +113,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: packages
-      - name: Publish or promote 0.1.6
+      - name: Publish 0.1.6
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -127,3 +124,22 @@ jobs:
           gh release create v0.1.6-preview.1 packages/Windows-x64/*.exe packages/Linux-x64/*.deb packages/screenshots/*.png \
             --target "$GITHUB_SHA" --latest --title "3DPrint Ledger 0.1.6" \
             --notes "See the installed version in the sidebar and check for a newer build from Settings. Filament stock is red when empty, amber below four rolls’ worth, and green from four rolls. Dialogs now use a standard close symbol. Includes Windows and Debian x64 packages."
+
+  promote-published-0-1-6:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Promote the verified 0.1.6 installers
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag=v0.1.6-preview.1
+          assets="$(gh release view "$tag" --json assets --jq '.assets[].name')"
+          grep -qE '\.exe$' <<< "$assets"
+          grep -qE '\.deb$' <<< "$assets"
+          gh release edit "$tag" --prerelease=false --latest --title "3DPrint Ledger 0.1.6"
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = "$tag"
+          gh release view "$tag" --json isPrerelease,assets --jq '{isPrerelease,assets:[.assets[].name]}'
