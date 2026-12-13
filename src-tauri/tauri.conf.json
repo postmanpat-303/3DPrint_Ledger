@@ -1,6 +1,6 @@
 {
   "productName": "3DPrint Ledger",
-  "version": "0.1.10",
+  "version": "0.1.11",
   "identifier": "ie.ledger.print3d",
   "build": {
     "beforeDevCommand": "npm run dev",

@@ -134,14 +134,14 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: packages
-      - name: Publish 0.1.10
+      - name: Publish 0.1.11
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          if gh release view v0.1.10 >/dev/null 2>&1; then
+          if gh release view v0.1.11 >/dev/null 2>&1; then
             exit 0
           fi
-          gh release create v0.1.10 packages/Windows-x64/*.exe packages/Linux-x64/*.deb packages/macOS-universal/*.dmg packages/screenshots/*.png \
-            --target "$GITHUB_SHA" --latest --title "3DPrint Ledger 0.1.10" \
-            --notes "The first Mac download supports Apple silicon and Intel. The DMG is ad-hoc signed and has not been notarised by Apple, so macOS may block it. On Mac, import a sliced 3MF or G-code file for automatic weights. About now includes an optional Buy Me a Coffee link on all platforms. Back up your ledger before upgrading."
+          gh release create v0.1.11 packages/Windows-x64/*.exe packages/Linux-x64/*.deb packages/macOS-universal/*.dmg packages/screenshots/*.png \
+            --target "$GITHUB_SHA" --latest --title "3DPrint Ledger 0.1.11" \
+            --notes "Product cards now show estimated cost per item, profit and margin. Expand the breakdown for filament by colour, electricity, printer wear, packaging and labour. Edit labour per item to see totals change immediately. Leave it blank for zero. New sales keep the cost estimate available at the time of sale. Earlier sales are unchanged. Back up your ledger before upgrading. The universal Mac DMG is ad-hoc signed and has not been notarised by Apple."
