@@ -61,9 +61,13 @@ jobs:
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
           npm run tauri build -- --ci --target universal-apple-darwin --bundles dmg --config src-tauri/release.conf.json
           cd src-tauri/target/universal-apple-darwin/release
-          lipo -verify_arch arm64 x86_64 ledger
-          codesign --verify --deep --strict bundle/macos/*.app
           hdiutil verify bundle/dmg/*.dmg
+          mountpoint="$(mktemp -d)"
+          hdiutil attach -readonly -nobrowse -mountpoint "$mountpoint" bundle/dmg/*.dmg
+          trap 'hdiutil detach "$mountpoint"' EXIT
+          app="$mountpoint/3DPrint Ledger.app"
+          lipo "$app/Contents/MacOS/ledger" -verify_arch arm64 x86_64
+          codesign --verify --deep --strict "$app"
       - if: runner.os != 'macOS'
         run: npm run tauri build -- --ci --bundles ${{ matrix.bundle }} --config src-tauri/release.conf.json
       - uses: actions/upload-artifact@v4
