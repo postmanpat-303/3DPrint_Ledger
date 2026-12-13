@@ -65,10 +65,12 @@ main>.panel{margin-top:14px}
 .reseller{border-top:3px solid #5a91da}
 .empty{padding:17px 16px}
 .badge{display:inline-flex;align-items:center;background:var(--chip);color:var(--ink);font-size:11px;padding:3px 8px;border-radius:99px;white-space:nowrap}
+.badge[data-tone="red"]{background:#ffe5e9;color:#8f2337}
 .badge[data-tone="green"]{background:#dcf4ea;color:#17533e}
 .badge[data-tone="amber"]{background:#fff0d6;color:#713d0c}
 .badge[data-tone="blue"]{background:#e2eeff;color:#214f91}
 .badge[data-tone="purple"]{background:#f0e7fd;color:#5c368c}
+.dark .badge[data-tone="red"]{background:#542633;color:#ffd2da}
 .dark .badge[data-tone="green"]{background:#193f36;color:#a6ead1}
 .dark .badge[data-tone="amber"]{background:#4b331e;color:#ffda8e}
 .dark .badge[data-tone="blue"]{background:#243e61;color:#bbd7ff}
