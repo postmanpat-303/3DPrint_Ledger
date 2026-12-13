@@ -2,7 +2,7 @@
 
 ![3DPrint Ledger and a technical drawing of an FDM printer](docs/ledger-print-bed.svg)
 
-**Latest available build · [0.1.6 Preview](https://github.com/postmanpat-303/3DPrint_Ledger/releases/tag/v0.1.6-preview.1)**
+**Latest release · [0.1.6](https://github.com/postmanpat-303/3DPrint_Ledger/releases/tag/v0.1.6-preview.1)**
 
 | Windows x64 | Debian / Ubuntu x64 |
 | --- | --- |
@@ -26,7 +26,7 @@ Track spool purchases and usage by material and colour. Check the cost per roll 
 
 *Screenshots use sample workshop data. A fresh install starts with an empty ledger.*
 
-## In this preview
+## What’s new in 0.1.6
 
 See the installed version in the sidebar and check for updates in **Settings**. Filament stock is red when empty, amber below four rolls’ worth, and green from four rolls.
 

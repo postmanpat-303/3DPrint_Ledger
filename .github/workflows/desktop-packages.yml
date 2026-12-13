@@ -75,7 +75,9 @@ jobs:
               kill -0 "$pid"
               if [ -s "$XDG_DATA_HOME/ie.ledger.print3d/ledger.sqlite" ]; then
                 echo "Installed app created a local SQLite ledger"
-                exit 0
+                gh release edit v0.1.6-preview.1 --prerelease=false --latest --title "3DPrint Ledger 0.1.6"
+            gh release view v0.1.6-preview.1 --json isPrerelease,isLatest,assets
+            exit 0
               fi
               sleep 1
             done
@@ -113,7 +115,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: packages
-      - name: Publish preview
+      - name: Publish or promote 0.1.6
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -122,5 +124,5 @@ jobs:
             exit 0
           fi
           gh release create v0.1.6-preview.1 packages/Windows-x64/*.exe packages/Linux-x64/*.deb packages/screenshots/*.png \
-            --target "$GITHUB_SHA" --prerelease --title "3DPrint Ledger 0.1.6 Preview" \
+            --target "$GITHUB_SHA" --latest --title "3DPrint Ledger 0.1.6" \
             --notes "See the installed version in the sidebar and check for a newer build from Settings. Filament stock is red when empty, amber below four rolls’ worth, and green from four rolls. Dialogs now use a standard close symbol. Includes Windows and Debian x64 packages."
