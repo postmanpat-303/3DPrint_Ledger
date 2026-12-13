@@ -226,6 +226,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            slice_3mf,
             read_ledger,
             write_ledger,
             attachment,
@@ -240,4 +241,99 @@ fn main() {
         ])
         .run(tauri::generate_context!())
         .expect("Could not start 3DPrint Ledger");
+}
+
+#[tauri::command]
+async fn slice_3mf(request: tauri::ipc::Request<'_>) -> Result<tauri::ipc::Response, String> {
+    let tauri::ipc::InvokeBody::Raw(data) = request.body() else {
+        return Err("Choose a 3MF project.".into());
+    };
+    if data.len() > 100 * 1024 * 1024 || !data.starts_with(b"PK\x03\x04") {
+        return Err("Choose a 3MF project under 100 MB.".into());
+    }
+    let slicer = match request
+        .headers()
+        .get("x-slicer")
+        .and_then(|v| v.to_str().ok())
+    {
+        Some("snapmaker") => r"C:\Program Files\Snapmaker_Orca\snapmaker-orca.exe",
+        Some("bambu") => r"C:\Program Files\Bambu Studio\bambu-studio.exe",
+        Some("orca") => r"C:\Program Files\OrcaSlicer\orca-slicer.exe",
+        _ => return Err("Select a supported slicer.".into()),
+    };
+    let plate = request
+        .headers()
+        .get("x-plate")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u8>().ok())
+        .filter(|n| *n > 0)
+        .ok_or("Select a plate number.")?;
+    let bytes = data.clone();
+    tauri::async_runtime::spawn_blocking(move || slice_project(bytes, slicer, plate))
+        .await
+        .map_err(message)?
+        .map(tauri::ipc::Response::new)
+}
+
+#[cfg(not(windows))]
+fn slice_project(_: Vec<u8>, _: &str, _: u8) -> Result<Vec<u8>, String> {
+    Err("Export a sliced plate from the slicer on this computer.".into())
+}
+
+#[cfg(windows)]
+fn slice_project(bytes: Vec<u8>, slicer: &str, plate: u8) -> Result<Vec<u8>, String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    let exe = Path::new(slicer);
+    if !exe.is_file() {
+        return Err(
+            "The selected slicer was not found in Program Files. Import a sliced plate instead."
+                .into(),
+        );
+    }
+    let temp = tempfile::tempdir().map_err(message)?;
+    let input = temp.path().join("project.3mf");
+    std::fs::write(&input, bytes).map_err(message)?;
+    let mut child = Command::new(exe)
+        .current_dir(temp.path())
+        .arg("--slice")
+        .arg(plate.to_string())
+        .arg("--outputdir")
+        .arg(temp.path())
+        .args(["--export-3mf", "estimate.3mf"])
+        .arg(input)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(0x08000000)
+        .spawn()
+        .map_err(message)?;
+    let start = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().map_err(message)? {
+            if !status.success() {
+                return Err("Could not slice this plate. Check the plate number and printer profile in the selected slicer.".into());
+            }
+            break;
+        }
+        if start.elapsed() > Duration::from_secs(300) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(
+                "Slicing exceeded five minutes. Export a sliced plate from your slicer.".into(),
+            );
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let output = temp.path().join("estimate.3mf");
+    if std::fs::metadata(&output)
+        .map_err(|_| "The slicer produced no sliced plate.")?
+        .len()
+        > 100 * 1024 * 1024
+    {
+        return Err("Sliced file exceeds 100 MB.".into());
+    }
+    std::fs::read(output).map_err(message)
 }

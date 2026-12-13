@@ -1,9 +1,33 @@
+function colour(value:string) {
+  const clean=value.trim().replaceAll('"','');
+  return /^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/i.test(clean)?clean:'';
+}
+
+function convertedWeights(text:string) {
+  const usage=text.match(/^\s*;\s*filament used \[(mm|cm3|cm³)\]\s*[:=]\s*([^\r\n]+)/im);
+  if(!usage)return;
+  const densities=text.match(/^\s*;\s*filament_density\s*[:=]\s*([^\r\n]+)/im)?.[1].split(/[,;]/);
+  const diameters=text.match(/^\s*;\s*filament_diameter\s*[:=]\s*([^\r\n]+)/im)?.[1].split(/[,;]/);
+  return usage[2].split(/[,;]/).map((part,i)=>{
+    const amount=Number(part);
+    if(!part.trim()||!Number.isFinite(amount)||amount<0)throw new Error('Invalid filament usage.');
+    if(!amount)return '0';
+    const density=Number(densities?.[i]);
+    const diameter=Number(diameters?.[i]);
+    const length=usage[1].toLowerCase()==='mm';
+    if(!(density>0&&density<=25)||(length&&!(diameter>0&&diameter<=5)))
+      throw new Error('Export sliced weights in grams or include filament density and diameter for each used slot.');
+    const volume=length?amount*Math.PI*(diameter/2)**2/1000:amount;
+    return (volume*density).toFixed(4);
+  }).join(',');
+}
+
 export function readSlicedFilament(text: string) {
   const field = (pattern: RegExp) => text.match(pattern)?.[1]?.trim();
-  const weights = field(/^\s*;\s*filament used \[g\]\s*[:=]\s*([^\r\n]+)/im);
+  const weights = field(/^\s*;\s*filament used \[g\]\s*[:=]\s*([^\r\n]+)/im)??convertedWeights(text);
   if (!weights) throw new Error('This export has no per-slot filament weights in grams. Export a sliced plate with filament usage metadata.');
-  const types = (field(/^\s*;\s*filament_type\s*[:=]\s*([^\r\n]+)/im) ?? '').split(';');
-  const colours = (field(/^\s*;\s*filament_colou?r\s*[:=]\s*([^\r\n]+)/im) ?? '').split(';');
+  const types = (field(/^\s*;\s*filament_type\s*[:=]\s*([^\r\n]+)/im) ?? '').split(/[,;]/);
+  const colours = (field(/^\s*;\s*filament_colou?r\s*[:=]\s*([^\r\n]+)/im) ?? '').split(/[,;]/);
   const slots = weights.split(/[,;]/).map((part, index) => {
     const value = part.trim();
     if (!/^\d+(?:\.\d+)?$/.test(value) || Number(value) > 100_000) {
@@ -13,7 +37,7 @@ export function readSlicedFilament(text: string) {
     return {
       slot:index+1, grams:Number(value),
       material:types[index]?.trim().replaceAll('"','').toUpperCase() ?? '',
-      swatch:/^#[0-9a-f]{6}$/i.test(swatch) ? swatch : '',
+      swatch:colour(swatch),
     };
   }).filter(slot=>slot.grams>0);
   if (!slots.length || slots.length>40) throw new Error('No supported filament slots found in the sliced file.');
@@ -40,7 +64,7 @@ export class SlicedPlateChoice extends Error {
   }
 }
 
-type SlicedPlate = {seconds:number|null; slots:ReturnType<typeof readSlicedFilament>};
+type SlicedPlate = {manual?:boolean;bedWarning?:boolean;seconds:number|null; slots:ReturnType<typeof readSlicedFilament>};
 
 function readPlateMetadata(xml:string) {
   const plates=new Map<string,SlicedPlate>();
@@ -50,7 +74,7 @@ function readPlateMetadata(xml:string) {
   for(const plate of Array.from(document.documentElement.children).filter(node=>node.tagName==='plate')){
     const children=Array.from(plate.children);
     const field=(key:string)=>children.find(node=>node.tagName==='metadata'&&node.getAttribute('key')===key)?.getAttribute('value');
-    const index=Number(field('index'));
+    const index=Number(field('index')??field('plater_id'));
     if(!Number.isSafeInteger(index)||index<1||plates.has('Plate '+index))continue;
     const time=Number(field('prediction'));
     const seconds=Number.isSafeInteger(time)&&time>0&&time<=8640000?time:null;
@@ -67,18 +91,32 @@ function readPlateMetadata(xml:string) {
       }
       seen.add(slot);
       if(grams===0)continue;
-      const swatch=entry.getAttribute('color')??'';
+      const swatch=entry.getAttribute('color')??entry.getAttribute('colour')??'';
       slots.push({slot,grams,material:(entry.getAttribute('type')??'').trim().toUpperCase(),
-        swatch:/^#[0-9a-f]{6}$/i.test(swatch)?swatch:''});
+        swatch:colour(swatch)});
     }
     if(!valid)slots.length=0;
-    if(seconds||slots.length)plates.set('Plate '+index,{seconds,slots});
+    const bedWarning=children.some(node=>node.tagName==='warning'&&node.getAttribute('msg')==='bed_temperature_too_high_than_filament');
+    if(seconds||slots.length)plates.set('Plate '+index,{seconds,slots,...(bedWarning?{bedWarning}: {})});
   }
   return plates;
 }
 
 const maxFileBytes=100*1024*1024;
 const maxMetadataBytes=1024*1024;
+const profilePath='metadata/project_settings.config';
+function settings(bytes?:Uint8Array){
+  if(!bytes)return '';
+  try{
+    const json=JSON.parse(new TextDecoder().decode(bytes));
+    return ['filament_type','filament_colour','filament_density','filament_diameter'].map(key=>{
+      const list=json?.[key];
+      if(!Array.isArray(list)||list.length>40)return '';
+      const values=list.map(v=>typeof v==='string'||typeof v==='number'?String(v).replace(/[\r\n;,]/g,''):'');
+      return values.some(Boolean)?'\n; '+key+' = '+values.join(';'):'';
+    }).join('');
+  }catch{return '';}
+}
 const metadataPath='metadata/slice_info.config';
 
 function readGcode(text:string, metadata?:SlicedPlate):SlicedPlate {
@@ -86,9 +124,15 @@ function readGcode(text:string, metadata?:SlicedPlate):SlicedPlate {
   const hasWeights=/^\s*;\s*filament used \[g\]\s*[:=]/im.test(text);
   if(!hasWeights){
     if(metadata?.slots.length)return {seconds,slots:metadata.slots};
-    if(seconds)return {seconds,slots:[]};
+    if(seconds&&!/filament used \[(mm|cm3|cm³)\]/i.test(text))return {seconds,slots:[]};
   }
-  return {seconds,slots:readSlicedFilament(text)};
+  const slots=readSlicedFilament(text);
+  for(const slot of slots){
+    const info=metadata?.slots.find(item=>item.slot===slot.slot);
+    slot.material ||= info?.material??'';
+    slot.swatch ||= info?.swatch??'';
+  }
+  return {seconds,slots};
 }
 
 export async function readSlicedPlate(file:File, plateName?:string):Promise<SlicedPlate> {
@@ -102,7 +146,7 @@ export async function readSlicedPlate(file:File, plateName?:string):Promise<Slic
   const files=await new Promise<Record<string,Uint8Array>>((resolve,reject)=>{
     unzip(bytes,{
       filter:entry=>{
-        if(entry.name.toLowerCase()===metadataPath)return entry.originalSize<=maxMetadataBytes;
+        if([metadataPath,profilePath].includes(entry.name.toLowerCase()))return entry.originalSize<=maxMetadataBytes;
         if(!/\.gcode$/i.test(entry.name))return false;
         gcodeNames.push(entry.name);
         const selected=plateName?entry.name===plateName:gcodeNames.length===1;
@@ -111,25 +155,38 @@ export async function readSlicedPlate(file:File, plateName?:string):Promise<Slic
     },(error,items)=>error?reject(error):resolve(items));
   });
   const decoder=new TextDecoder();
+  const profile=settings(Object.entries(files).find(([name])=>name.toLowerCase()===profilePath)?.[1]);
   const metadataEntry=Object.entries(files).find(([name])=>name.toLowerCase()===metadataPath);
   const metadata=metadataEntry?readPlateMetadata(decoder.decode(metadataEntry[1])):new Map<string,SlicedPlate>();
   const metadataName=(name:string)=>'Plate '+(name.match(/(?:^|\/)plate_(\d+)\.gcode$/i)?.[1]??'');
   const linked=new Set(gcodeNames.map(metadataName));
   const names=[...gcodeNames,...[...metadata.keys()].filter(name=>!linked.has(name))];
+  if(!names.length&&profile){
+    const types=profile.match(/; filament_type = (.+)/)?.[1].split(';')??[];
+    const colours=profile.match(/; filament_colour = (.+)/)?.[1].split(';')??[];
+    const count=Math.max(types.length,colours.length);
+    if(count)return {manual:true,seconds:null,slots:Array.from({length:count},(_,i)=>({
+      slot:i+1,grams:0,material:types[i]?.trim().toUpperCase()??'',swatch:colour(colours[i]??'')
+    }))};
+  }
   if(!names.length)throw new Error('This 3MF contains no sliced G-code or readable usage estimates. Slice the plate and export a sliced 3MF or its G-code.');
   if(!plateName&&names.length>1)throw new SlicedPlateChoice(names);
   const selected=plateName??names[0];
   if(!names.includes(selected))throw new Error('That plate is unavailable. Choose the file again.');
   const plateInfo=metadata.get(selected)??metadata.get(metadataName(selected));
   const gcode=files[selected];
-  if(gcode)return readGcode(decoder.decode(gcode),plateInfo);
+  if(gcode){
+    const result=readGcode(decoder.decode(gcode)+profile,plateInfo);
+    if(plateInfo?.bedWarning)result.bedWarning=true;
+    return result;
+  }
   if(plateInfo)return plateInfo;
   throw new Error('The sliced plate exceeds the 100 MB limit.');
 }
 
 export async function readSlicedFile(file:File) {
   const plate=await readSlicedPlate(file);
-  if(!plate.slots.length)throw new Error('This export has no per-slot filament weights in grams.');
+  if(plate.manual||!plate.slots.length)throw new Error('This export has no per-slot filament weights in grams.');
   return plate.slots;
 }
 
