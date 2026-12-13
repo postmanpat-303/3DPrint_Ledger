@@ -126,7 +126,7 @@ mod tests {
         };
         let update = newer_release(
             vec![
-                release("v0.1.10", false),
+                release("v0.1.9", false),
                 release("v0.1.10-preview.1", false),
                 release("v0.1.10-preview.2", false),
                 release("v0.2.0", true),
