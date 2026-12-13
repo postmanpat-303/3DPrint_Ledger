@@ -538,6 +538,38 @@ pub async fn mutate(db: &SqlitePool, action: &str, data: Value) -> Result<i64> {
             audit(&mut tx, action, id, &snapshot).await?;
             id
         }
+        "filament_details" => {
+            let id = data["id"].as_i64().ok_or("Missing filament purchase.")?;
+            let colour = data["colour"].as_str().ok_or("Missing colour.")?.trim();
+            if colour.chars().count() > 100 {
+                return Err("Enter a colour of up to 100 characters.".into());
+            }
+            let file: Option<FileInput> = serde_json::from_value(data["file"].clone())?;
+            let remove_photo = data["remove_photo"].as_bool().unwrap_or(false);
+            let photo = match file {
+                Some(file) => Some(attachment(&mut tx, file, false).await?),
+                None => None,
+            };
+            let replace_photo = remove_photo || photo.is_some();
+            if sqlx::query(
+                "UPDATE expenses SET colour=?,
+                    stock_photo=CASE WHEN ? THEN ? ELSE stock_photo END,
+                    stock_image=CASE WHEN ? THEN NULL ELSE stock_image END
+                 WHERE id=? AND category='Filament'",
+            )
+            .bind((!colour.is_empty()).then_some(colour))
+            .bind(replace_photo)
+            .bind(photo)
+            .bind(replace_photo)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected() != 1
+            {
+                return Err("Filament purchase not found.".into());
+            }
+            id
+        }
         "order_notes" => {
             let id = data["id"].as_i64().ok_or("Missing order.")?;
             let notes = data["notes"].as_str().ok_or("Missing order notes.")?;
@@ -841,10 +873,11 @@ pub async fn mutate(db: &SqlitePool, action: &str, data: Value) -> Result<i64> {
     if !["payment", "fulfil", "edit_order", "delete_order"].contains(&action) {
         audit(&mut tx, action, id, "").await?;
     }
-    if ["expense", "product", "printer"].contains(&action) {
+    if ["expense", "product", "printer", "filament_details"].contains(&action) {
         sqlx::query("DELETE FROM attachments WHERE id NOT IN (SELECT photo FROM products WHERE photo IS NOT NULL)
             AND id NOT IN (SELECT receipt FROM expenses WHERE receipt IS NOT NULL)
-            AND id NOT IN (SELECT photo FROM printers WHERE photo IS NOT NULL)").execute(&mut *tx).await?;
+            AND id NOT IN (SELECT photo FROM printers WHERE photo IS NOT NULL)
+            AND id NOT IN (SELECT stock_photo FROM expenses WHERE stock_photo IS NOT NULL)").execute(&mut *tx).await?;
     }
     tx.commit().await?;
     Ok(id)
@@ -871,7 +904,7 @@ pub async fn snapshot(db: &SqlitePool) -> Result<Value> {
         'lines',json((SELECT json_group_array(json_object('order_id',order_id,'amount',amount)) FROM payment_allocations WHERE payment=p.id)))) FROM payments p)),
       'expenses',json((SELECT json_group_array(json_object('id',id,'category',category,'supplier',supplier,'spent_on',spent_on,
         'cents',cents,'quantity',quantity,'method',method,'receipt',receipt,'material',material,'colour',colour,'spool_grams',spool_grams,'order_reference',order_reference,'order_total',order_total,
-        'supplier_order_id',supplier_order_id,'stock_image',stock_image)) FROM expenses)),
+        'supplier_order_id',supplier_order_id,'stock_image',stock_image,'stock_photo',stock_photo)) FROM expenses)),
       'supplier_orders',json((SELECT json_group_array(json_object('id',id,'supplier',supplier,'reference',reference,
         'spent_on',spent_on,'subtotal',subtotal,'shipping',shipping,'total',subtotal+shipping)) FROM supplier_orders)),
       'filament',json((SELECT json_group_array(json_object('expense_id',expense_id,'supplier',supplier,'material',material,'colour',colour,'spent_on',spent_on,
