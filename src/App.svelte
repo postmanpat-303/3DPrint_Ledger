@@ -10,7 +10,9 @@
   import { printerSpecs,printerSpecsForLink } from './printer-specs';
 
   const pages=['Orders','Overview','Resellers','Products','Filament','Printers','Expenses','Reports','Settings'] as const;
-  const lowStockGrams=250;
+  const healthyStockRolls=4;
+  let appVersion=$state(''), updateBusy=$state(false), updateStatus=$state('');
+  let update=$state<{version:string;tag:string}|null>(null);
   type Page=typeof pages[number];
   let page=$state<Page>('Orders');
   let ledger=$state<Ledger>({resellers:[],products:[],assignments:[],orders:[],payments:[],expenses:[],supplier_orders:[],filament:[],filament_events:[],filament_recipes:[],printers:[],settings:{}});
@@ -69,7 +71,7 @@
   });
   const filamentTotal=$derived(filamentStock.reduce((sum,lot)=>sum+lot.remaining_grams,0));
   const filamentValue=$derived(filamentStock.reduce((sum,lot)=>sum+Math.round(lot.cents*(lot.remaining_grams/lot.bought_grams)),0));
-  const filamentLow=$derived(filamentGroups.filter(group=>group.remaining<=lowStockGrams).length);
+  const filamentLow=$derived(filamentGroups.filter(group=>stockLabel(group.lots)!=='In stock').length);
   const movementLot=$derived(filamentStock.find(lot=>lot.expense_id===movement.expense_id));
   const movementLimit=$derived(movementLot?(movement.kind==='Return'?movementLot.manual_used_grams:Math.floor(movementLot.remaining_grams)):0);
   let supplierSummary=$state('');
@@ -120,6 +122,7 @@
   }
   onMount(()=>{
     dark=localStorage.getItem('theme')==='dark';
+    invoke<string>('app_version').then(version=>appVersion=version).catch(()=>{});
     refresh().then(()=>{folder=ledger.settings.backup_folder||'';rateInput=savedRate===null?'':String(savedRate);loaded=true;}).catch(fail);
     const interval=setInterval(()=>{if(page==='Settings'&&!editor&&!nasBusy)refresh().catch(fail);},15000);
     return ()=>clearInterval(interval);
@@ -276,10 +279,24 @@
       label:group.material+' / '+group.colour,kilos:group.remaining>=1000?1:undefined,used_on:today()};
     show('Use filament');
   }
-  function stockLabel(remaining:number){
-    return remaining===0?'Empty':remaining<=lowStockGrams?'Low stock':'In stock';
+  function stockLabel(lots:FilamentLot[]){
+    const rolls=lots.reduce((total,lot)=>total+lot.remaining_grams/lot.spool_grams,0);
+    return rolls<=0?'Empty':rolls<healthyStockRolls-1e-9?'Low stock':'In stock';
   }
-  const filamentTone: Record<string,string> = {Empty:'amber','Low stock':'amber','In stock':'green'};
+  const filamentTone = {Empty:'red','Low stock':'amber','In stock':'green'};
+  async function checkForUpdate(){
+    if(updateBusy)return;
+    updateBusy=true;update=null;updateStatus='';
+    try{
+      update=await invoke<{version:string;tag:string}|null>('check_for_update');
+      updateStatus=update?'Version '+update.version+' is available.':'You’re running the latest version.';
+    }catch(error){updateStatus=String(error);}
+    finally{updateBusy=false;}
+  }
+  async function openUpdateDownload(tag:string){
+    try{await invoke('open_update_download',{tag});}
+    catch(error){updateStatus=String(error);}
+  }
   const movementTone: Record<FilamentKind,string> = {Used:'purple',Waste:'amber',Return:'blue'};
   function linkSupplierOrder(checked:boolean) {
     if (!checked) {
@@ -446,7 +463,7 @@
 
 <div class:dark class="shell">
   <aside class="sidebar">
-    <div class="brand"><span class="mark" aria-hidden="true">3D</span><div>3DPrint <strong>Ledger</strong><small>Workshop accounts</small></div></div>
+    <div class="brand"><span class="mark" aria-hidden="true">3D</span><div>3DPrint <strong>Ledger</strong><small>Workshop accounts{appVersion?' · v'+appVersion:''}</small></div></div>
     <nav aria-label="Main navigation">
       {#each pages as p, index}
         <button class:current={page===p} data-page={p} aria-current={page===p?'page':undefined} onclick={()=>go(p)}><span class="nav-print" style:--icon-index={index} aria-hidden="true"></span>{p}</button>
@@ -600,7 +617,7 @@
         <section class="metrics filament-metrics" aria-label="Filament stock totals">
           <article class="metric green"><span>Estimated on hand</span><strong>{filamentKilograms(filamentTotal)}</strong></article>
           <article class="metric blue"><span>Tracked purchases</span><strong>{filamentStock.length}</strong></article>
-          <article class="metric amber"><span>Low or empty</span><strong>{filamentLow}</strong><small>Material and colour groups at {filamentKilograms(lowStockGrams)} or less</small></article>
+          <article class="metric amber"><span>Low or empty</span><strong>{filamentLow}</strong><small>Material and colour groups below {healthyStockRolls} rolls’ worth</small></article>
           <article class="metric"><span>Estimated stock value</span><strong>{money(filamentValue)}</strong><small>At purchase cost</small></article>
         </section>
         <div class="toolbar">
@@ -612,11 +629,11 @@
         </div>
         <div class="filament-groups">
           {#each visibleFilament as group (group.key)}
-            <section class="panel">
+            <section class="panel filament-stock-card" data-tone={filamentTone[stockLabel(group.lots)]}>
               <div class="section-head">
                 <div><h2>{group.material} / {group.colour}</h2><p>{filamentKilograms(group.remaining)} estimated remaining</p></div>
                 <div class="actions">
-                  <span class="badge" data-tone={filamentTone[stockLabel(group.remaining)]}>{stockLabel(group.remaining)}</span>
+                  <span class="badge" data-tone={filamentTone[stockLabel(group.lots)]}>{stockLabel(group.lots)}</span>
                   <button class="primary purple" disabled={!group.lots.some(lot=>lot.remaining_grams>=1)} onclick={()=>recordStockUse(group)}>Use filament</button>
                   {#if group.lots.length===1}<button onclick={()=>editFilamentDetails(group.lots[0].expense_id)}>Edit filament details</button>{/if}
                   <button onclick={()=>buyFilamentAgain(group.lots[0])}>Buy again</button>
@@ -634,7 +651,7 @@
                     </div>
                     <strong>{filamentKilograms(lot.remaining_grams)} <small>of {filamentKilograms(lot.bought_grams)}</small></strong>
                   </div>
-                  <progress aria-label={'Estimated weight remaining for '+lot.supplier+' purchase on '+date(lot.spent_on)} class:low={lot.remaining_grams<=lowStockGrams} max={lot.bought_grams} value={lot.remaining_grams}></progress>
+                  <progress aria-label={'Estimated weight remaining for '+lot.supplier+' purchase on '+date(lot.spent_on)} max={lot.bought_grams} value={lot.remaining_grams}></progress>
                   <div class="actions">
                     <button class="primary purple" disabled={lot.remaining_grams<1} onclick={()=>recordMovement(lot,'Used')}>Record use</button>
                     <button disabled={lot.remaining_grams<1} onclick={()=>recordMovement(lot,'Waste')}>Record waste</button>
@@ -711,6 +728,15 @@
         </div>
       {/if}
     {:else if page==='Settings'}
+      <section class="panel settings">
+        <h2>Version and updates</h2>
+        <p>Installed version {appVersion||'unavailable'}</p>
+        <div class="actions">
+          <button onclick={checkForUpdate} disabled={updateBusy}>{updateBusy?'Checking GitHub…':'Check for updates'}</button>
+          {#if update}<button class="primary" onclick={()=>openUpdateDownload(update!.tag)}>Download v{update.version}</button>{/if}
+        </div>
+        {#if updateStatus}<p role="status">{updateStatus}</p>{/if}
+      </section>
       <section class="panel settings"><h2>Appearance</h2><label class="check"><input type="checkbox" bind:checked={dark} onchange={()=>localStorage.setItem('theme',dark?'dark':'light')}> Dark mode</label></section>
       <section class="panel settings">
         <h2>Electricity costing</h2>
@@ -1104,7 +1130,9 @@
   .filament-lot-top small { display:inline; font-weight:normal; }
   .filament-lot-top div small { display:block; }
   .filament-lot progress { width:100%; height:9px; accent-color:#208267; }
-  .filament-lot progress.low { accent-color:#ac6d28; }
+  .filament-stock-card { border-inline-start:4px solid #388b69; }
+  .filament-stock-card[data-tone='amber'] { border-inline-start-color:#ac6d28; }
+  .filament-stock-card[data-tone='red'] { border-inline-start-color:#b94456; }
   .filament-history summary { display:block; padding:4px 0; }
   .filament-history summary span:first-child::before { content:'+'; }
   .filament-history[open] summary span:first-child::before { content:'-'; }
