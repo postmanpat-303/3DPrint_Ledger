@@ -23,7 +23,7 @@
   const recipeMaterials=['PETG','PLA'] as const;
   type RecipeMaterial=typeof recipeMaterials[number];
   let recipeMaterial=$state<RecipeMaterial>('PETG');
-  let recipeDraft=$state<{material:RecipeMaterial;colour:string;grams:string;slot?:number}[]>([]);
+  let recipeDraft=$state<{material:RecipeMaterial;colour:string;grams:string;slot?:number;swatch?:string}[]>([]);
   let slicedSlots=$state<Awaited<ReturnType<typeof readSlicedPlate>>['slots']>([]);
   let slicedCount=$state<number|undefined>(1);
   let plateSeconds=$state<number|null>(null);
@@ -39,7 +39,11 @@
   let sliceChoices=$state<string[]>([]);
   let sliceChoice=$state('');
   let importedSlice=$state('');
-  const slicedMaterials=$derived([...new Set(slicedSlots.map(slot=>slot.material).filter(Boolean))]);
+  let bedWarning=$state(false);
+  let slicing=$state(false);
+  let manualSlice=$state(false);
+  const usedSlots=$derived(slicedSlots.filter(slot=>slot.grams>0&&slot.grams<=100000));
+  const slicedMaterials=$derived([...new Set(usedSlots.map(slot=>slot.material).filter(Boolean))]);
   let importText=$state('');
   let importDate=$state('');
   let importReference=$state('');
@@ -159,7 +163,7 @@
     recipeMaterial=recipeDraft[0]?.material??'PETG';
     const estimate=ledger.print_estimates?.find(entry=>entry.product_id===p?.id);
     slicedSlots=[];slicedCount=estimate?.plate_items??1;
-    sliceFile=null;sliceChoices=[];sliceChoice='';importedSlice='';
+    bedWarning=false;sliceFile=null;sliceChoices=[];sliceChoice='';importedSlice='';
     plateSeconds=estimate?.plate_seconds??null;printPrinter=estimate?.printer_id??null;
     file=null;removeFile=false;show('Product');
   }
@@ -204,12 +208,25 @@
     sliceFile=picked;sliceChoices=[];sliceChoice='';importedSlice='';
     await loadSlice(picked);
   }
+  async function sliceLocally(){
+    const project=sliceFile;
+    if(!project||readingSlice||!window.confirm('Slice plate 1 with the printer settings saved in this project? Only use trusted files. Nothing will be sent to a printer.'))return;
+    slicing=true;readingSlice=true;error='';
+    try{
+      const data=await invoke<ArrayBuffer>('slice_snapmaker',await project.arrayBuffer());
+      if(editor!=='Product'||sliceFile!==project)return;
+      const sliced=new File([data],project.name+' (plate 1).gcode.3mf');
+      sliceFile=sliced;
+      await loadSlice(sliced);
+    }catch(e){if(sliceFile===project)fail(e);}
+    finally{slicing=false;readingSlice=false;}
+  }
   async function loadSlice(picked:File, plate?:string){
-    readingSlice=true;slicedSlots=[];error='';
+    readingSlice=true;slicedSlots=[];manualSlice=false;bedWarning=false;error='';
     try {
-      const {slots,seconds}=await readSlicedPlate(picked,plate);
+      const {slots,seconds,manual,bedWarning:warning}=await readSlicedPlate(picked,plate);
       if(editor!=='Product'||sliceFile!==picked)return;
-      slicedSlots=slots;plateSeconds=seconds;slicedCount=1;
+      bedWarning=!!warning;manualSlice=!!manual;slicedSlots=slots;plateSeconds=seconds;slicedCount=1;
       importedSlice=picked.name+(plate?' / '+plate.split('/').at(-1):'');
       sliceChoices=[];sliceChoice='';
       const materials=[...new Set(slots.map(slot=>slot.material).filter(Boolean))];
@@ -223,13 +240,13 @@
     finally{readingSlice=false;}
   }
   function useSlice(){
-    if(!slicedCount||!Number.isInteger(slicedCount)||slicedCount<1)return;
+    if(!usedSlots.length||!slicedCount||!Number.isInteger(slicedCount)||slicedCount<1)return;
     if(slicedMaterials.length>1||slicedMaterials.some(material=>material!==recipeMaterial))return;
     const previous=recipeDraft.filter(line=>line.material===recipeMaterial);
     if(previous.length&&!window.confirm('Replace the current '+recipeMaterial+' recipe with the sliced weights?'))return;
     const count=slicedCount;
-    recipeDraft=[...recipeDraft.filter(line=>line.material!==recipeMaterial),...slicedSlots.map(slot=>({
-      material:recipeMaterial,colour:'',grams:(slot.grams/count).toFixed(2),slot:slot.slot
+    recipeDraft=[...recipeDraft.filter(line=>line.material!==recipeMaterial),...usedSlots.map(slot=>({
+      material:recipeMaterial,colour:'',grams:(slot.grams/count).toFixed(2),slot:slot.slot,swatch:slot.swatch
     }))];
     slicedSlots=[];
   }
@@ -890,6 +907,7 @@
             <legend>Print estimates and filament recipe</legend>
             <label>{readingSlice?'Reading sliced file...':'Import 3MF or G-code'} <input type="file" accept=".gcode,.3mf" disabled={readingSlice} onchange={importSlice}></label>
             {#if importedSlice}<p role="status">Read {importedSlice}{slicedSlots.length?' / review the weights below':''}.</p>{/if}
+            {#if bedWarning}<p role="alert">The slicer flagged a high bed temperature for this filament. Check the profile before printing.</p>{/if}
             {#if sliceChoices.length}
               <label>Plate in {sliceFile?.name}
                 <select bind:value={sliceChoice}>
@@ -914,11 +932,19 @@
             {/if}
             {#if slicedSlots.length}
               {#if !plateSeconds}<p>The slicer export did not include a readable print duration.</p>{/if}
-              <div class="line"><strong>Sliced plate weights · {filamentGrams(slicedSlots.reduce((sum,slot)=>sum+slot.grams,0))} total</strong>{#if !plateSeconds}<label>Identical items on plate <input type="number" min="1" step="1" bind:value={slicedCount}></label>{/if}</div>
+              <div class="line"><strong>Plate weights · {filamentGrams(usedSlots.reduce((sum,slot)=>sum+slot.grams,0))} total</strong>{#if !plateSeconds}<label>Identical items on plate <input type="number" min="1" step="1" bind:value={slicedCount}></label>{/if}</div>
+              {#if manualSlice}
+                {#if navigator.userAgent.includes('Windows')}
+                  <button type="button" disabled={readingSlice} onclick={sliceLocally}>{slicing?'Slicing plate 1…':'Slice plate 1 with Snapmaker Orca'}</button>
+                {/if}
+                <p>This project contains filament settings but no readable sliced weights. Enter grams from the slicer preview for one plate, leaving unused slots at zero. For automatic import, export the sliced plate as G-code or .gcode.3mf.</p>
+              {/if}
               {#each slicedSlots as slot (slot.slot)}
                 <div class="line">
                   <span>{#if slot.swatch}<i class="slice-swatch" style:background={slot.swatch}></i>{/if} Slot {slot.slot}{slot.material?' / '+slot.material:''}</span>
-                  <strong>{filamentGrams(slot.grams)}</strong>
+                  {#if manualSlice}
+                    <label>Slot {slot.slot} grams <input type="number" min="0" max="100000" step="any" bind:value={slot.grams}></label>
+                  {:else}<strong>{filamentGrams(slot.grams)}</strong>{/if}
                 </div>
               {/each}
               {#if slicedMaterials.length>1}
@@ -926,13 +952,14 @@
               {:else if slicedMaterials.some(material=>material!==recipeMaterial)}
                 <p>Select the matching PETG or PLA recipe to use these weights.</p>
               {/if}
-              <button type="button" disabled={!slicedCount||!Number.isInteger(slicedCount)||slicedCount<1||slicedMaterials.length>1||slicedMaterials.some(material=>material!==recipeMaterial)} onclick={useSlice}>Use these weights for {recipeMaterial}</button>
+              <button type="button" disabled={!usedSlots.length||!slicedCount||!Number.isInteger(slicedCount)||slicedCount<1||slicedMaterials.length>1||slicedMaterials.some(material=>material!==recipeMaterial)} onclick={useSlice}>Use these weights for {recipeMaterial}</button>
               <p>Use a plate of identical items. Give each slot the matching stock colour before saving.</p>
             {/if}
             <label>Recipe material <select bind:value={recipeMaterial}>{#each recipeMaterials as material}<option>{material}</option>{/each}</select></label>
             {#each recipeDraft as line,index}
               {#if line.material===recipeMaterial}
                 <div class="line recipe-line">
+                  {#if line.swatch}<i class="slice-swatch" style:background={line.swatch}></i>{/if}
                   <label>{line.slot?'Colour of slot '+line.slot:'Colour'} <input required maxlength="100" list="stock-colours" bind:value={line.colour}></label>
                   <label>Grams <input required inputmode="decimal" bind:value={line.grams}></label>
                   <button type="button" onclick={()=>recipeDraft.splice(index,1)}>Remove</button>
@@ -944,6 +971,9 @@
                 <span>Estimated filament · latest matching purchase prices</span>
                 <strong>{money(recipeFilamentCost)} per item</strong>
               </div>
+              {#if energyEstimate}
+                <div class="sale-total"><span>Filament + electricity</span><strong>{money(recipeFilamentCost+energyEstimate.itemCents)} per item</strong></div>
+              {/if}
             {:else if recipeDraft.some(line=>line.material===recipeMaterial)}
               <small>Match each recipe colour to a recorded filament purchase to estimate its cost.</small>
             {/if}
