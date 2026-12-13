@@ -93,6 +93,11 @@ pub(crate) fn open_project() -> Result<(), String> {
     open_link("https://github.com/postmanpat-303/3DPrint_Ledger")
 }
 
+#[tauri::command]
+pub(crate) fn open_coffee() -> Result<(), String> {
+    open_link("https://buymeacoffee.com/postmanpat")
+}
+
 fn open_link(url: &str) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     let mut opener = {
@@ -121,7 +126,7 @@ mod tests {
         };
         let update = newer_release(
             vec![
-                release("v0.1.9", false),
+                release("v0.1.10", false),
                 release("v0.1.10-preview.1", false),
                 release("v0.1.10-preview.2", false),
                 release("v0.2.0", true),
