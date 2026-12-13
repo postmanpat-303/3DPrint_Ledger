@@ -76,7 +76,8 @@ jobs:
               if [ -s "$XDG_DATA_HOME/ie.ledger.print3d/ledger.sqlite" ]; then
                 echo "Installed app created a local SQLite ledger"
                 gh release edit v0.1.6-preview.1 --prerelease=false --latest --title "3DPrint Ledger 0.1.6"
-            gh release view v0.1.6-preview.1 --json isPrerelease,isLatest,assets
+            test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = v0.1.6-preview.1
+            gh release view v0.1.6-preview.1 --json isPrerelease,assets
             exit 0
               fi
               sleep 1
