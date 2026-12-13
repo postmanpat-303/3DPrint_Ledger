@@ -3,7 +3,7 @@
   import WindowBar from './WindowBar.svelte';
   import { onMount, tick } from 'svelte';
   import { invoke, isTauri } from '@tauri-apps/api/core';
-  import { methods,categories,today,money,euro,date,cents,filamentRates,parseSupplierOrder,filamentGrams,filamentKilograms,filamentKinds,groupFilament } from './types';
+  import { methods,categories,today,money,euro,date,cents,previewUnitCost,filamentRates,parseSupplierOrder,filamentGrams,filamentKilograms,filamentKinds,groupFilament } from './types';
   import type { Ledger,Reseller,Product,Order,Expense,Attachment,Method,FilamentKind,FilamentLot,Printer } from './types';
   import { geeetechClipboardHtml,parseGeeetechOrder } from './geeetech';
   import { readSlicedPlate,printElectricity,printDuration,SlicedPlateChoice } from './sliced-file';
@@ -132,6 +132,12 @@
       centsPerItem+=cost;
     }
     return centsPerItem;
+  });
+  const liveCost=$derived.by(()=>{
+    const hourly=ledger.printers.find(p=>p.id===printPrinter)?.wear_cents??0;
+    const wear=plateSeconds&&slicedCount?plateSeconds*hourly/(3600*slicedCount):0;
+    return previewUnitCost(recipeFilamentCost,energyEstimate?.itemCents??null,wear,
+      product.packaging,product.labour,product.amount);
   });
   const movementLot=$derived(filamentStock.find(lot=>lot.expense_id===movement.expense_id));
   const movementLimit=$derived(movementLot?(movement.kind==='Return'?movementLot.manual_used_grams:Math.floor(movementLot.remaining_grams)):0);
@@ -1038,9 +1044,27 @@
             <legend>Print estimates and filament recipe</legend>
             <div class="fields">
               <label>Packaging (€ per item)<input inputmode="decimal" placeholder="0.00" bind:value={product.packaging}></label>
-              <label>Labour (€ per item)<input inputmode="decimal" placeholder="0.00" bind:value={product.labour}></label>
+              <label>Labour (€ per item)<input inputmode="decimal" bind:value={product.labour}></label>
             </div>
-            <small>Optional allowances for costing only. These do not record expenses. The selected recipe material is used for this product’s cost.</small>
+            <div class="unit-cost" aria-live="polite">
+              {#if !liveCost}
+                <small>Enter euro amounts with up to two decimal places.</small>
+              {:else}
+                <div><span>Packaging + labour</span><strong>{money(liveCost.extras)}</strong></div>
+                {#if liveCost.total!==null}
+                  <div><span>Production cost per item</span><strong>{money(liveCost.total)}</strong></div>
+                  {#if liveCost.profit!==null}
+                    <div class:gain={liveCost.profit>0} class:loss={liveCost.profit<0}>
+                      <span>{liveCost.profit<0?'Estimated loss':'Estimated profit'}</span>
+                      <strong>{money(Math.abs(liveCost.profit))}{liveCost.margin!==null?' · '+liveCost.margin.toFixed(1)+'%':''}</strong>
+                    </div>
+                  {/if}
+                {:else}
+                  <small>Complete the filament and electricity estimates to see the full cost.</small>
+                {/if}
+              {/if}
+            </div>
+            <small>Blank allowances count as €0. They do not record expenses. The selected recipe material is used for costing.</small>
             {#if !plateSeconds}
               <label>Plate time in minutes, if entering manually
                 <input type="number" min="1" max="144000" step="1" onchange={e=>{if(e.currentTarget.valueAsNumber>0)plateSeconds=e.currentTarget.valueAsNumber*60;}}>

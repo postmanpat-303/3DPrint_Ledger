@@ -82,3 +82,17 @@ export function parseSupplierOrder(summary:string) {
   }
   return null;
 }
+
+export function previewUnitCost(filament:number|null, electricity:number|null, wear:number,
+  packaging:string, labour:string, price:string) {
+  try {
+    const extras=(packaging.trim()?cents(packaging):0)+(labour.trim()?cents(labour):0);
+    const total=filament===null||electricity===null?null:
+      Math.round(filament)+Math.round(electricity)+Math.round(wear)+extras;
+    const selling=price.trim()?cents(price):null;
+    const profit=total===null||selling===null?null:selling-total;
+    return {extras,total,profit,margin:profit!==null&&selling?100*profit/selling:null};
+  } catch {
+    return null;
+  }
+}
