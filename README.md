@@ -1,48 +1,48 @@
 # 3DPrint Ledger
 
-**Orders, payments, expenses and filament stock for a small 3D-printing workshop.**
+![3DPrint Ledger and a technical drawing of an FDM printer](docs/ledger-print-bed.svg)
 
-A local-first desktop app for makers who sell a small catalogue to repeat customers. Add your product photos and reseller prices, then use them to enter the next order in a few clicks.
+**Latest available build · [0.1.4 Preview](https://github.com/postmanpat-303/3DPrint_Ledger/releases/tag/v0.1.4-preview.1)**
 
-[Download the desktop preview](https://github.com/postmanpat-303/3DPrint_Ledger/releases/tag/v0.1.0-preview.1) · [What it does](#what-it-does) · [Build from source](#build-from-source)
-
-![3DPrint Ledger overview with monthly sales, receipts, expenses and a colour-coded production queue](https://github.com/postmanpat-303/3DPrint_Ledger/releases/download/v0.1.0-preview.1/workshop-overview.png)
-
-## What it does
-
-| In the workshop | In the app |
+| Windows x64 | Debian / Ubuntu x64 |
 | --- | --- |
-| A reseller calls for another batch | Open their catalogue with product photos and agreed prices. Use **Repeat last order** to start with the previous quantities. |
-| An order is collected | Choose **Mark as sold**. Payment is preselected for the remaining amount. Untick it when payment is due later, or record partial payments as they arrive. |
-| New spools arrive | Enter the final price you paid, the roll count and weight. See the cost per roll and per kilogram. Paste a Geeetech order to review and import its filament lines together. |
-| A roll runs out | Log **1 kg used** against its material and colour. Stock is estimated in kilograms, and sales can be recorded independently. |
-| You want to estimate print electricity | Save a rate in Settings and add the printer’s measured average watts. Import a supported sliced plate to use its print time. |
-| You want a copy of the books | Export sales, receipts and expenses to CSV. Save a local database backup, or point backups at a folder on a mounted NAS. |
+| Download the setup `.exe` under **Assets** | Download the `.deb` under **Assets** |
 
-### Filament stock
+[Open release downloads](https://github.com/postmanpat-303/3DPrint_Ledger/releases/tag/v0.1.4-preview.1) · [All releases](https://github.com/postmanpat-303/3DPrint_Ledger/releases) · [Build from source](#build-from-source)
 
-See what’s on hand by material and colour, record usage as you go, and open a previous purchase to check its cost or buy the same rolls again.
+3DPrint Ledger is a local desktop app for small 3D-printing workshops. Take repeat orders, check what’s ready for collection, and keep track of payments, expenses and filament.
 
-![Filament stock by material and colour, with kilograms remaining and Use filament and Buy again actions](https://github.com/postmanpat-303/3DPrint_Ledger/releases/download/v0.1.0-preview.1/filament-stock.png)
+## Order to collection
 
-*Screenshots show the app interface populated with sample workshop data. A fresh install opens an empty ledger.*
+Open **Orders** to enter a job from a reseller’s catalogue using their agreed prices. Keep track of what’s printing, ready or fulfilled. When a job is collected, record the sale and payment together, or record the payment later.
 
-## Try the desktop preview
+![Workshop overview showing monthly sales, receipts and the production queue](https://github.com/postmanpat-303/3DPrint_Ledger/releases/download/v0.1.4-preview.1/workshop-overview.png)
 
-1. Open the [preview release](https://github.com/postmanpat-303/3DPrint_Ledger/releases/tag/v0.1.0-preview.1) and expand **Assets**.
-2. On **Windows x64**, download and run the setup `.exe`. The app uses Microsoft Edge WebView2.
-3. On **Ubuntu x64**, download the `.deb` and install it with your package manager, or run `sudo apt install ./<downloaded-file>.deb` from the download folder after substituting its filename. The Linux package is built on Ubuntu 22.04.
-4. Open **Products** to add your first item, then assign it to a **Reseller** and place a test order.
+## Filament and print costs
 
-The ledger lives in a local SQLite database. Set up a backup folder under **Settings** before committing a lot of workshop history. A Windows mapped drive and a Linux NAS mount can each be used as a backup destination.
+Track spool purchases and usage by material and colour. Check the cost per roll and per kilogram, or paste a Geeetech order to review and import its filament lines. Use a printer’s measured wattage, your electricity rate and a supported sliced plate to estimate the electricity cost per item.
+
+![Filament stock grouped by material and colour, with purchased and remaining quantities](https://github.com/postmanpat-303/3DPrint_Ledger/releases/download/v0.1.4-preview.1/filament-stock.png)
+
+*Screenshots use sample workshop data. A fresh install starts with an empty ledger.*
+
+## In this preview
+
+Sport Telefon orders can split a single line across several football teams. Home-colour swatches sit next to each club, and the total quantity and price follow the team counts. You can also edit an unused order or delete a duplicate before recording a sale, payment or fulfilment.
+
+## Installation and storage
+
+- **Windows x64** · Run the setup `.exe`. Ledger uses Microsoft Edge WebView2.
+- **Debian / Ubuntu x64** · Open the downloaded `.deb` in your package manager, or run `sudo apt install ./<downloaded-file>.deb` from its folder after substituting its filename. The Linux package is built on Ubuntu 22.04.
+- **Local data** · Ledger stores records in SQLite on your computer. Set a backup folder under **Settings** to save copies locally or to a mounted NAS.
 
 ## Build from source
 
-The app uses Rust, Tauri 2, Svelte, TypeScript and SQLite. Install Node.js 22+, stable Rust and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your platform.
+Ledger uses Rust, Tauri 2, Svelte, TypeScript and SQLite. Install Node.js 22+, stable Rust and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your platform.
 
 ```sh
 npm ci
 npm run tauri dev
 ```
 
-See the [workshop and development guide](docs/guide.md) for a test walkthrough, development checks and details on local storage and backups.
+See the [workshop and development guide](docs/guide.md) for a test walkthrough, development checks and backup details.
