@@ -12,19 +12,30 @@
 
 3DPrint Ledger is a local desktop app for small 3D-printing workshops. Take repeat orders, check what’s ready for collection, and keep track of payments, expenses and filament.
 
-## Order to collection
+## Theme gallery
 
-Open **Orders** to enter a job from a reseller’s catalogue using their agreed prices. Keep track of what’s printing, ready or fulfilled. When a job is collected, record the sale and payment together, or record the payment later.
+Choose a theme under **Settings → Appearance**. Select any screenshot to view it full size. These examples use sample data. A fresh install starts with an empty ledger.
 
-![Workshop overview showing monthly sales, receipts and the production queue](https://github.com/postmanpat-303/3DPrint_Ledger/releases/download/v0.1.11/workshop-overview.png)
+### Copper Lover · Product costs
 
-## Filament and print costs
+The fluted planter sells for **€12.00** and costs an estimated **€4.02** to make, leaving **€7.98** per item. Expand a product’s breakdown to see where the money goes. Enter a labour cost per item to update the profit and margin immediately, or leave it blank for zero.
 
-Track spool purchases and usage by material and colour. Check the cost per roll and per kilogram, or paste a Geeetech order to review and import its filament lines. Use a printer’s measured wattage, your electricity rate and a supported sliced plate to estimate the electricity cost per item.
+[![Copper Lover product cards showing costs and margins for three planter designs](docs/themes/copper.png)](docs/themes/copper.png)
 
-![Filament stock grouped by material and colour, with purchased and remaining quantities](https://github.com/postmanpat-303/3DPrint_Ledger/releases/download/v0.1.11/filament-stock.png)
+| Light · Orders | Synthwave · Overview |
+| --- | --- |
+| [![Light theme with an expanded order for two fluted planters](docs/themes/light.png)](docs/themes/light.png) | [![Synthwave dashboard with monthly sales, receipts, expenses and the print queue](docs/themes/synthwave.png)](docs/themes/synthwave.png) |
+| Check quantities, fulfil items and record payments. | See what’s printing and how much is still owed. |
+| **Dark Soul · Filament** | **Dark · Settings** |
+| [![Dark Soul showing empty, low and in-stock PETG colours](docs/themes/soul.png)](docs/themes/soul.png) | [![Dark theme showing the appearance picker and electricity rate](docs/themes/dark.png)](docs/themes/dark.png) |
+| Spot low or empty rolls by material and colour. | Change the theme, set your electricity rate and choose a backup folder. |
 
-*Screenshots use sample workshop data. A fresh install starts with an empty ledger.*
+## From sliced file to sale
+
+- **Estimate print costs.** Import supported sliced 3MF or G-code files to check filament use by colour and print time. Combine the printer’s wattage with your electricity rate to estimate power costs per item.
+- **Restock filament.** Track purchases by roll and compare costs per kilogram. Paste a Geeetech order to review its filament lines before importing.
+- **Take repeat orders.** Choose products from a reseller’s catalogue at their agreed prices. Track each job through printing and collection.
+- **Reconcile payments.** Record payment when you mark an order as sold or add it later. Compare sales with receipts and expenses in Reports.
 
 ## What’s new in 0.1.11
 
