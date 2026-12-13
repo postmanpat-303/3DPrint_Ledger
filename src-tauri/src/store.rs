@@ -538,6 +538,34 @@ pub async fn mutate(db: &SqlitePool, action: &str, data: Value) -> Result<i64> {
             audit(&mut tx, action, id, &snapshot).await?;
             id
         }
+        "retire_filament" | "restore_filament" => {
+            let id = data["id"].as_i64().ok_or("Missing filament purchase.")?;
+            let retired = action == "retire_filament";
+            if sqlx::query(
+                "UPDATE expenses SET stock_retired=? WHERE id=? AND category='Filament'
+                 AND spool_grams IS NOT NULL AND stock_retired<>?",
+            )
+            .bind(retired)
+            .bind(id)
+            .bind(retired)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected()
+                != 1
+            {
+                return Err(
+                    "The filament purchase is missing or its stock status has changed.".into(),
+                );
+            }
+            id
+        }
+        "reset_filament_stock" => sqlx::query(
+            "UPDATE expenses SET stock_retired=1 WHERE category='Filament'
+                 AND spool_grams IS NOT NULL AND stock_retired=0",
+        )
+        .execute(&mut *tx)
+        .await?
+        .rows_affected() as i64,
         "filament_details" => {
             let id = data["id"].as_i64().ok_or("Missing filament purchase.")?;
             let colour = data["colour"].as_str().ok_or("Missing colour.")?.trim();
@@ -691,7 +719,7 @@ pub async fn mutate(db: &SqlitePool, action: &str, data: Value) -> Result<i64> {
             let used_on = date(data["used_on"].as_str().unwrap_or_default())?;
             let ids: Vec<i64> = serde_json::from_value(data["lots"].clone())?;
             let lots: Vec<(i64, i64, Option<String>, Option<String>)> = sqlx::query_as(
-                "SELECT expense_id,remaining_cg/100,material,colour FROM filament_stock
+                "SELECT expense_id,remaining_cg/100,material,colour FROM active_filament_stock
                  WHERE expense_id IN (SELECT value FROM json_each(?)) AND spent_on<=?
                    AND remaining_cg>=100 ORDER BY spent_on,expense_id",
             )
@@ -754,7 +782,7 @@ pub async fn mutate(db: &SqlitePool, action: &str, data: Value) -> Result<i64> {
                 return Err("Enter a positive whole number of grams.".into());
             }
             let (manual_used, remaining, purchased_on): (i64, i64, String) = sqlx::query_as(
-                "SELECT manual_used_grams,remaining_cg/100,spent_on FROM filament_stock WHERE expense_id=?",
+                "SELECT manual_used_grams,remaining_cg/100,spent_on FROM active_filament_stock WHERE expense_id=?",
             )
             .bind(event.expense_id)
             .fetch_optional(&mut *tx)
@@ -909,8 +937,9 @@ pub async fn snapshot(db: &SqlitePool) -> Result<Value> {
       'supplier_orders',json((SELECT json_group_array(json_object('id',id,'supplier',supplier,'reference',reference,
         'spent_on',spent_on,'subtotal',subtotal,'shipping',shipping,'total',subtotal+shipping)) FROM supplier_orders)),
       'filament',json((SELECT json_group_array(json_object('expense_id',expense_id,'supplier',supplier,'material',material,'colour',colour,'spent_on',spent_on,
-        'quantity',quantity,'spool_grams',spool_grams,'cents',cents,'bought_grams',bought_grams,'remaining_grams',remaining_grams,'manual_used_grams',manual_used_grams))
-        FROM (SELECT * FROM filament_stock ORDER BY spent_on,expense_id))),
+        'quantity',quantity,'spool_grams',spool_grams,'cents',cents,'bought_grams',bought_grams,'remaining_grams',remaining_grams,'manual_used_grams',manual_used_grams,'stock_retired',stock_retired))
+        FROM (SELECT stock.*, e.stock_retired FROM filament_stock stock
+              JOIN expenses e ON e.id=stock.expense_id ORDER BY stock.spent_on,stock.expense_id))),
       'filament_events',json((SELECT json_group_array(json_object('id',id,'expense_id',expense_id,'grams',grams,'kind',kind,'used_on',used_on,'note',note))
         FROM (SELECT id,expense_id,grams,kind,used_on,note FROM filament_events
           UNION ALL SELECT -id,expense_id,centigrams/100.0,'Used',used_on,'Sale #'||order_id FROM sale_filament
