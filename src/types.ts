@@ -10,7 +10,7 @@ export type SupplierOrder = {id:number; supplier:string; reference:string|null; 
 export type Receipt = {id:number; reseller:number; paid_on:string; method:Method; amount:number; note:string; lines:{order_id:number;amount:number}[]};
 export type FilamentLot = {
   expense_id:number; supplier:string; material:string|null; colour:string|null; spent_on:string;
-  quantity:number; spool_grams:number; cents:number; bought_grams:number; remaining_grams:number; manual_used_grams:number;
+  quantity:number; spool_grams:number; cents:number; bought_grams:number; remaining_grams:number; manual_used_grams:number; stock_retired?:number;
 };
 export const filamentKinds = ['Used','Waste','Return'] as const;
 export type FilamentKind = typeof filamentKinds[number];
