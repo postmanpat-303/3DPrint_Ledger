@@ -564,7 +564,8 @@ pub async fn mutate(db: &SqlitePool, action: &str, data: Value) -> Result<i64> {
             .bind(id)
             .execute(&mut *tx)
             .await?
-            .rows_affected() != 1
+            .rows_affected()
+                != 1
             {
                 return Err("Filament purchase not found.".into());
             }
