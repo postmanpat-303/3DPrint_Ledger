@@ -7,6 +7,7 @@ mod store;
 mod supplier_import;
 #[cfg(test)]
 mod tests;
+mod updates;
 
 use serde_json::Value;
 use sqlx::SqlitePool;
@@ -232,7 +233,10 @@ fn main() {
             backup_folder,
             backup_now,
             restore_backup,
-            export_csv
+            export_csv,
+            updates::app_version,
+            updates::check_for_update,
+            updates::open_update_download
         ])
         .run(tauri::generate_context!())
         .expect("Could not start 3DPrint Ledger");
