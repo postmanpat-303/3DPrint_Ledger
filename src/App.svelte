@@ -89,8 +89,19 @@
     if(!colour||!Number.isFinite(grams)||grams<=0||!purchase)return null;
     return grams*purchase.cents/purchase.bought_grams;
   }
+  let slotColours=$state<Record<number,string>>({});
+  let beforeImport=$state<{material:RecipeMaterial;seconds:number|null;count:number|undefined;printer:number|null}|null>(null);
+  const importedLines=$derived(usedSlots.map(slot=>({
+    material:recipeMaterial,colour:slotColours[slot.slot]??'',slot:slot.slot,
+    grams:slicedCount&&slicedCount>0?(Math.round(slot.grams*1000000/(slicedCount*10000))/100).toFixed(2):''
+  })));
+  const activeRecipe=$derived(slicedSlots.length
+    ?[...recipeDraft.filter(line=>line.material!==recipeMaterial),...importedLines]
+    :recipeDraft);
+  const incompatible=$derived(slicedMaterials.some(material=>material!==recipeMaterial));
   const recipeFilamentCost=$derived.by(()=>{
-    const lines=recipeDraft.filter(line=>line.material===recipeMaterial);
+    if(slicedSlots.length&&incompatible)return null;
+    const lines=activeRecipe.filter(line=>line.material===recipeMaterial);
     if(!lines.length)return null;
     let centsPerItem=0;
     for(const line of lines){
@@ -170,7 +181,7 @@
     recipeMaterial=recipeDraft[0]?.material??'PETG';
     const estimate=ledger.print_estimates?.find(entry=>entry.product_id===p?.id);
     slicedSlots=[];slicedCount=estimate?.plate_items??1;
-    bedWarning=false;sliceFile=null;sliceChoices=[];sliceChoice='';importedSlice='';
+    beforeImport=null;slotColours={};bedWarning=false;sliceFile=null;sliceChoices=[];sliceChoice='';importedSlice='';
     plateSeconds=estimate?.plate_seconds??null;printPrinter=estimate?.printer_id??null;
     file=null;removeFile=false;show('Product');
   }
@@ -212,6 +223,8 @@
     const picked=input.files?.[0];
     if(!picked||readingSlice)return;
     input.value='';
+    discardImport();
+    beforeImport={material:recipeMaterial,seconds:plateSeconds,count:slicedCount,printer:printPrinter};
     localPlate=1;sliceFile=picked;sliceChoices=[];sliceChoice='';importedSlice='';
     await loadSlice(picked);
   }
@@ -235,6 +248,7 @@
   }
   function applySlice(picked:File,result:Awaited<ReturnType<typeof readSlicedPlate>>,plate?:string){
     const {slots,seconds,manual,bedWarning:warning}=result;
+    slotColours={};
     bedWarning=!!warning;manualSlice=!!manual;slicedSlots=slots;plateSeconds=seconds;slicedCount=1;
     importedSlice=picked.name+(plate?' / '+plate.split('/').at(-1):'');
     sliceChoices=[];sliceChoice='';
@@ -255,20 +269,24 @@
     }
     finally{readingSlice=false;}
   }
-  function useSlice(){
-    if(!usedSlots.length||!slicedCount||!Number.isInteger(slicedCount)||slicedCount<1)return;
-    if(slicedMaterials.length>1||slicedMaterials.some(material=>material!==recipeMaterial))return;
-    const previous=recipeDraft.filter(line=>line.material===recipeMaterial);
-    if(previous.length&&!window.confirm('Replace the current '+recipeMaterial+' recipe with the sliced weights?'))return;
-    const count=slicedCount;
-    recipeDraft=[...recipeDraft.filter(line=>line.material!==recipeMaterial),...usedSlots.map(slot=>({
-      material:recipeMaterial,colour:'',grams:(slot.grams/count).toFixed(2),slot:slot.slot,swatch:slot.swatch
-    }))];
-    slicedSlots=[];
+  function discardImport(){
+    if(beforeImport){
+      recipeMaterial=beforeImport.material;plateSeconds=beforeImport.seconds;
+      slicedCount=beforeImport.count;printPrinter=beforeImport.printer;
+    }
+    beforeImport=null;slotColours={};slicedSlots=[];sliceFile=null;
+    importedSlice='';sliceChoice='';sliceChoices=[];manualSlice=false;bedWarning=false;error='';
   }
   function recipeForSave(){
+    if(readingSlice||sliceChoices.length)throw new Error('Finish the import or cancel it first.');
+    if(slicedSlots.length){
+      if(incompatible)throw new Error('Choose a matching single material for this recipe.');
+      if(!usedSlots.length||slicedSlots.some(slot=>!Number.isFinite(slot.grams)||slot.grams<0||slot.grams>100000))
+        throw new Error('Calculate the plate or enter its weights before saving.');
+      if(!slicedCount||!Number.isInteger(slicedCount)||slicedCount<1)throw new Error('Enter the number of items on the plate.');
+    }
     const weights=new Map<string,{material:RecipeMaterial;colour:string;centigrams:number}>();
-    for(const line of recipeDraft){
+    for(const line of activeRecipe){
       const grams=line.grams.trim().replace(',','.');
       if(!line.colour.trim() || !/^\d{1,6}(\.\d{1,2})?$/.test(grams) || Number(grams)<=0){
         throw new Error('Every filament recipe line needs a colour and a positive weight with up to two decimals.');
@@ -946,7 +964,12 @@
               {/if}
               <div><button type="button" onclick={()=>plateSeconds=null}>Clear print estimate</button></div>
             {/if}
+            <label>Recipe material <select bind:value={recipeMaterial}>{#each recipeMaterials as material}<option>{material}</option>{/each}</select></label>
+            {#if beforeImport}
+              <button type="button" disabled={readingSlice} onclick={discardImport}>Cancel import</button>
+            {/if}
             {#if slicedSlots.length}
+              <p>{recipeDraft.some(line=>line.material===recipeMaterial)?'Saving replaces the existing '+recipeMaterial+' colours and weights.':'Saving adds these colours to the '+recipeMaterial+' recipe.'} Match each used slot to its stock colour.</p>
               {#if !plateSeconds}<p>The slicer export did not include a readable print duration.</p>{/if}
               <div class="line"><strong>Plate weights · {filamentGrams(usedSlots.reduce((sum,slot)=>sum+slot.grams,0))} total</strong>{#if !plateSeconds}<label>Identical items on plate <input type="number" min="1" step="1" bind:value={slicedCount}></label>{/if}</div>
               {#if manualSlice}
@@ -962,11 +985,13 @@
                 <p>This project contains filament settings but no readable sliced weights. Enter grams from the slicer preview for one plate, leaving unused slots at zero. For automatic import, export the sliced plate as G-code or .gcode.3mf.</p>
               {/if}
               {#each slicedSlots as slot (slot.slot)}
+                {@const item=importedLines.find(line=>line.slot===slot.slot)}
+                {@const cost=item&&!incompatible?colourCost(item):null}
                 <div class="line">
                   <span>{#if slot.swatch}<i class="slice-swatch" style:background={slot.swatch}></i>{/if} Slot {slot.slot}{slot.material?' / '+slot.material:''}</span>
-                  {#if manualSlice}
-                    <label>Slot {slot.slot} grams <input type="number" min="0" max="100000" step="any" bind:value={slot.grams}></label>
-                  {:else}<strong>{filamentGrams(slot.grams)}</strong>{/if}
+                  <label>Stock colour <input disabled={readingSlice} list="stock-colours" maxlength="100" required={slot.grams>0} bind:value={slotColours[slot.slot]}></label>
+                  <label>Plate grams <input required disabled={readingSlice} type="number" min="0" max="100000" step="any" bind:value={slot.grams}></label>
+                  {#if item}<small>{item.grams} g per item{cost!==null?' · '+money(cost):''}</small>{/if}
                 </div>
               {/each}
               {#if slicedMaterials.length>1}
@@ -974,11 +999,8 @@
               {:else if slicedMaterials.some(material=>material!==recipeMaterial)}
                 <p>Select the matching PETG or PLA recipe to use these weights.</p>
               {/if}
-              <button type="button" disabled={!usedSlots.length||!slicedCount||!Number.isInteger(slicedCount)||slicedCount<1||slicedMaterials.length>1||slicedMaterials.some(material=>material!==recipeMaterial)} onclick={useSlice}>Use these weights for {recipeMaterial}</button>
-              <p>Use a plate of identical items. Give each slot the matching stock colour before saving.</p>
-            {/if}
-            <label>Recipe material <select bind:value={recipeMaterial}>{#each recipeMaterials as material}<option>{material}</option>{/each}</select></label>
-            {#each recipeDraft as line,index}
+            {:else}
+              {#each recipeDraft as line,index}
               {#if line.material===recipeMaterial}
                 {@const costPerColour=colourCost(line)}
                 <div class="line recipe-line">
@@ -991,6 +1013,7 @@
                 </div>
               {/if}
             {/each}
+            {/if}
             {#if recipeFilamentCost!==null}
               <div class="sale-total">
                 <span>Estimated filament · latest matching purchase prices</span>
@@ -999,7 +1022,7 @@
               {#if energyEstimate}
                 <div class="sale-total"><span>Filament + electricity</span><strong>{money(recipeFilamentCost+energyEstimate.itemCents)} per item</strong></div>
               {/if}
-            {:else if recipeDraft.some(line=>line.material===recipeMaterial)}
+            {:else if activeRecipe.some(line=>line.material===recipeMaterial)}
               <small>Match each recipe colour to a recorded filament purchase to estimate its cost.</small>
             {/if}
             <datalist id="stock-colours">
@@ -1007,6 +1030,7 @@
                 <option value={colour}></option>
               {/each}
             </datalist>
+            {#if !slicedSlots.length}
             <div class="actions">
               <button type="button" onclick={()=>recipeDraft.push({material:recipeMaterial,colour:'',grams:''})}>Add colour</button>
               {#if !recipeDraft.some(line=>line.material===recipeMaterial)}
@@ -1014,6 +1038,7 @@
               {/if}
             </div>
             <p>Use the actual colour names in Filament. The Telefon example includes tower usage. Add the separate black base once weighed.</p>
+            {/if}
           </fieldset>
           </details>
         {:else if editor==='Import Geeetech order'}
@@ -1215,7 +1240,7 @@
       <div class="dialog-footer">
         {#if editor==='New order'}<strong>{money(total)}</strong>{/if}
         <button type="button" onclick={close} disabled={busy}>Cancel</button>
-        <button class="primary" class:green={editor==='Mark as sold'} class:danger={['Delete order','Remove filament from stock','Reset filament stock'].includes(editor)} disabled={busy||(editor==='New order'&&!chosen.length)||(editor==='Record filament'&&movementLimit===0)||(editor==='Import Geeetech order'&&!geeetechOrder)}>{busy?'Saving.':editor==='Mark as sold'?'Confirm sale':editor==='Restore backup'?'Restore ledger':editor==='Delete order'?'Delete order':editor==='Remove filament from stock'?'Remove from stock':editor==='Reset filament stock'?'Reset stock':editor==='Restore filament to stock'?'Restore to stock':editor==='New order'?'Save order':editor==='Import Geeetech order'?'Save purchase':'Save'}</button>
+        <button class="primary" class:green={editor==='Mark as sold'} class:danger={['Delete order','Remove filament from stock','Reset filament stock'].includes(editor)} disabled={busy||(editor==='Product'&&(readingSlice||sliceChoices.length>0))||(editor==='New order'&&!chosen.length)||(editor==='Record filament'&&movementLimit===0)||(editor==='Import Geeetech order'&&!geeetechOrder)}>{busy?'Saving.':editor==='Product'&&slicedSlots.length?'Save imported recipe':editor==='Mark as sold'?'Confirm sale':editor==='Restore backup'?'Restore ledger':editor==='Delete order'?'Delete order':editor==='Remove filament from stock'?'Remove from stock':editor==='Reset filament stock'?'Reset stock':editor==='Restore filament to stock'?'Restore to stock':editor==='New order'?'Save order':editor==='Import Geeetech order'?'Save purchase':'Save'}</button>
       </div>
     </form>
   </dialog>
