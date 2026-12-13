@@ -1,5 +1,6 @@
 
 <script lang="ts">
+  import WindowBar from './WindowBar.svelte';
   import { onMount, tick } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { methods,categories,today,money,euro,date,cents,filamentRates,parseSupplierOrder,filamentGrams,filamentKilograms,filamentKinds,groupFilament } from './types';
@@ -9,7 +10,7 @@
   import { footballTeams, isSportTelefon } from './football-teams';
   import { printerSpecs,printerSpecsForLink } from './printer-specs';
 
-  const pages=['Orders','Overview','Resellers','Products','Filament','Printers','Expenses','Reports','Settings'] as const;
+  const pages=['Orders','Overview','Resellers','Products','Filament','Printers','Expenses','Reports','Settings','About'] as const;
   const healthyStockRolls=4;
   let appVersion=$state(''), updateBusy=$state(false), updateStatus=$state('');
   let update=$state<{version:string;tag:string}|null>(null);
@@ -53,7 +54,28 @@
   const geeetechOrder=$derived(parseGeeetechOrder(importText));
   const stockImages=$derived(new Map(ledger.expenses.map(e=>[e.id,e.stock_photo?photos[e.stock_photo]:e.stock_image])));
   let filamentDetails=$state({id:0,colour:'',supplier:'',spent_on:''});
-  let loaded=$state(false), busy=$state(false), nasBusy=$state(false), dark=$state(false);
+  let loaded=$state(false), busy=$state(false), nasBusy=$state(false);
+  const themes=[
+    ['light','Light','#f4f6fa','#17263a','#265cb8'],
+    ['dark','Dark','#141b28','#28384c','#90b8ff'],
+    ['synthwave','Synthwave','#17102d','#fe70bd','#59eafa'],
+    ['soul','Dark Soul','#101112','#56595e','#e7e4dc'],
+    ['copper','Copper Lover','#251b17','#cf8155','#ffca98']
+  ];
+  let theme=$state(themes.find(([id])=>id===localStorage.getItem('theme'))?.[0]??'light');
+  function chooseTheme(id:string){
+    theme=id;
+    localStorage.setItem('theme',id);
+  }
+  let creditSearch=$state('');
+  const credits=__LEDGER_CREDITS__;
+  const repository='https://github.com/postmanpat-303/3DPrint_Ledger';
+  function openProject(event:MouseEvent){
+    if('__TAURI_INTERNALS__' in window){
+      event.preventDefault();
+      invoke('open_project').catch(fail);
+    }
+  }
   let error=$state(''), notice=$state(''), search=$state(''), editor=$state('');
   let month=$state(today().slice(0,7)), folder=$state(''), restorePath=$state('');
   let history=$state<number|null>(null), photos=$state<Record<number,string>>({});
@@ -160,7 +182,7 @@
     }));
   }
   onMount(()=>{
-    dark=localStorage.getItem('theme')==='dark';
+
     invoke<string>('app_version').then(version=>appVersion=version).catch(()=>{});
     refresh().then(()=>{folder=ledger.settings.backup_folder||'';rateInput=savedRate===null?'':String(savedRate);loaded=true;}).catch(fail);
     const interval=setInterval(()=>{if(page==='Settings'&&!editor&&!nasBusy)refresh().catch(fail);},15000);
@@ -541,7 +563,8 @@
   function paymentLabel(o:Order){return o.paid>=o.total?'Paid':o.paid>0?(o.sold_on?'Part-paid':'Deposit'):(o.sold_on?'Unpaid':'No payment');}
 </script>
 
-<div class:dark class="shell">
+<div class:dark={theme!=='light'} class="shell" data-theme={theme}>
+  <WindowBar/>
   <aside class="sidebar">
     <div class="brand"><span class="mark" aria-hidden="true">3D</span><div>3DPrint <strong>Ledger</strong><small>Workshop accounts{appVersion?' · v'+appVersion:''}</small></div></div>
     <nav aria-label="Main navigation">
@@ -825,6 +848,33 @@
           {/each}
         </div>
       {/if}
+    {:else if page==='About'}
+      <section class="panel settings about">
+        <div class="line"><h2>3DPrint Ledger</h2><strong>{appVersion?'v'+appVersion:'Development build'}</strong></div>
+        <p>Workshop bookkeeping for 3D printing. Track orders, materials and print costs in a local SQLite ledger.</p>
+        <a href={repository} target="_blank" rel="noopener noreferrer" onclick={openProject}>postmanpat-303 / 3DPrint_Ledger on GitHub ↗</a>
+      </section>
+      <section class="panel settings about">
+        <h2>Credits</h2>
+        <p>Built with contributions from the open-source communities behind these projects.</p>
+        <h3>Desktop and interface</h3>
+        <p>Rust, Tauri, Svelte, TypeScript, Vite and Node.js. The interface uses Microsoft Edge WebView2 on Windows and WebKitGTK on Linux.</p>
+        <h3>Storage and accounting</h3>
+        <p>SQLite, SQLx, libsqlite3-sys, Tokio, Serde, serde_json, Chrono, UUID and csv.</p>
+        <h3>Imports and utilities</h3>
+        <p>fflate, reqwest, scraper, base64 and tempfile.</p>
+        <h3>3D printing</h3>
+        <p>Thanks to the 3MF Consortium for the 3MF specification and to the teams behind Snapmaker Orca, Bambu Studio and OrcaSlicer for the slicer formats Ledger reads. Local slicing uses your separately installed software.</p>
+        <details>
+          <summary>Dependency credits and versions</summary>
+          <p>Includes build tools, indirect dependencies and platform-specific packages from the project lockfiles.</p>
+          <input type="search" aria-label="Search dependencies" placeholder="Find a package" bind:value={creditSearch}>
+          {#each [['Rust',credits.cargo],['JavaScript',credits.npm]] as group}
+            <h3>{group[0]}</h3>
+            <ul>{#each (group[1] as string[]).filter(pkg=>pkg.toLowerCase().includes(creditSearch.toLowerCase())) as pkg}<li>{pkg}</li>{:else}<li>No matching packages</li>{/each}</ul>
+          {/each}
+        </details>
+      </section>
     {:else if page==='Settings'}
       <section class="panel settings">
         <h2>Version and updates</h2>
@@ -835,7 +885,17 @@
         </div>
         {#if updateStatus}<p role="status">{updateStatus}</p>{/if}
       </section>
-      <section class="panel settings"><h2>Appearance</h2><label class="check"><input type="checkbox" bind:checked={dark} onchange={()=>localStorage.setItem('theme',dark?'dark':'light')}> Dark mode</label></section>
+      <section class="panel settings"><h2>Appearance</h2>
+        <div class="theme-options">
+          {#each themes as [id,name,base,secondary,accent]}
+            <button type="button" aria-pressed={theme===id} onclick={()=>chooseTheme(id)}>
+              <span aria-hidden="true" style:background={'linear-gradient(115deg,'+base+' 52%,'+secondary+' 52% 77%,'+accent+' 77%)'}></span>
+              {name}
+            </button>
+          {/each}
+        </div>
+        <small>Saved on this computer. Press F11 to enter or leave full screen.</small>
+      </section>
       <section class="panel settings">
         <h2>Electricity costing</h2>
         <label>Electricity rate (EUR/kWh) <input inputmode="decimal" bind:value={rateInput} disabled={busy}
