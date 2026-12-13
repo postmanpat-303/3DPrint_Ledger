@@ -420,7 +420,15 @@
   function download(name:string,blob:Blob){
     const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),2000);
   }
-  async function exportCsv(kind:string){try{download(kind+'-'+month+'.csv',new Blob(['\ufeff',await invoke<string>('export_csv',{kind,month})],{type:'text/csv;charset=utf-8'}));}catch(e){fail(e);}}
+  let exportingCsv=$state<string|null>(null);
+  async function exportCsv(kind:string){
+    if(exportingCsv)return;
+    exportingCsv=kind;error='';notice='';
+    try{
+      const path=await invoke<string>('export_csv',{kind,month});
+      notice='CSV saved to '+path;
+    }catch(e){fail(e);}finally{exportingCsv=null;}
+  }
   async function receipt(id:number){
     try{const f=await invoke<Attachment>('attachment',{id});download('receipt-'+id+'.'+f.mime.split('/')[1],new Blob([Uint8Array.from(atob(f.data),c=>c.charCodeAt(0))],{type:f.mime}));}catch(e){fail(e);}
   }
@@ -481,7 +489,11 @@
       {:else}
         <section class="panel">
           <div class="section-head"><div><h2>Monthly cash flow</h2><p>Net receipts less recorded expenses</p></div><strong>{money(receipts-costs)}</strong></div>
-          <div class="actions padded"><button onclick={()=>exportCsv('orders')}>Sales CSV</button><button onclick={()=>exportCsv('payments')}>Receipts CSV</button><button onclick={()=>exportCsv('expenses')}>Expenses CSV</button></div>
+          <div class="actions padded">
+            <button disabled={exportingCsv!==null} onclick={()=>exportCsv('orders')}>{exportingCsv==='orders'?'Saving sales…':'Sales CSV'}</button>
+            <button disabled={exportingCsv!==null} onclick={()=>exportCsv('payments')}>{exportingCsv==='payments'?'Saving receipts…':'Receipts CSV'}</button>
+            <button disabled={exportingCsv!==null} onclick={()=>exportCsv('expenses')}>{exportingCsv==='expenses'?'Saving expenses…':'Expenses CSV'}</button>
+          </div>
         </section>
       {/if}
     {:else if page==='Resellers'}
