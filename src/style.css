@@ -164,3 +164,13 @@ nav [data-page="About"] .nav-print:before{content:"i";border:2px solid currentCo
 html:has(.shell.dark){color-scheme:dark}
 html:has(.shell){scroll-padding-top:42px}
 .shell .window-bar :focus-visible{outline:2px solid white;outline-offset:-4px}
+
+.catalogue{grid-template-columns:repeat(auto-fill,minmax(265px,1fr));align-items:start}
+.unit-cost{padding:12px 16px;border-top:1px solid var(--border);font-variant-numeric:tabular-nums}
+.unit-cost div{display:flex;justify-content:space-between;gap:8px;overflow-wrap:anywhere;margin:4px 0}
+.unit-cost div>:last-child{white-space:nowrap}
+.unit-cost .gain{color:#10674f}
+.unit-cost .loss{color:var(--error)}
+.dark .unit-cost .gain{color:#88dfba}
+.unit-cost summary{cursor:pointer;color:var(--accent);padding:8px 0 2px}
+.unit-cost small{margin:6px 0}

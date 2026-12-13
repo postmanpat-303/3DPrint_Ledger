@@ -3,7 +3,7 @@
   import WindowBar from './WindowBar.svelte';
   import { onMount, tick } from 'svelte';
   import { invoke, isTauri } from '@tauri-apps/api/core';
-  import { methods,categories,today,money,euro,date,cents,filamentRates,parseSupplierOrder,filamentGrams,filamentKilograms,filamentKinds,groupFilament } from './types';
+  import { methods,categories,today,money,euro,date,cents,previewUnitCost,filamentRates,parseSupplierOrder,filamentGrams,filamentKilograms,filamentKinds,groupFilament } from './types';
   import type { Ledger,Reseller,Product,Order,Expense,Attachment,Method,FilamentKind,FilamentLot,Printer } from './types';
   import { geeetechClipboardHtml,parseGeeetechOrder } from './geeetech';
   import { readSlicedPlate,printElectricity,printDuration,SlicedPlateChoice } from './sliced-file';
@@ -133,6 +133,12 @@
     }
     return centsPerItem;
   });
+  const liveCost=$derived.by(()=>{
+    const hourly=ledger.printers.find(p=>p.id===printPrinter)?.wear_cents??0;
+    const wear=plateSeconds&&slicedCount?plateSeconds*hourly/(3600*slicedCount):0;
+    return previewUnitCost(recipeFilamentCost,energyEstimate?.itemCents??null,wear,
+      product.packaging,product.labour,product.amount);
+  });
   const movementLot=$derived(filamentStock.find(lot=>lot.expense_id===movement.expense_id));
   const movementLimit=$derived(movementLot?(movement.kind==='Return'?movementLot.manual_used_grams:Math.floor(movementLot.remaining_grams)):0);
   let supplierSummary=$state('');
@@ -163,7 +169,7 @@
   const chosen=$derived(catalogue.filter(p=>(quantities[p.id]||0)>0));
   const total=$derived(chosen.reduce((sum,p)=>sum+(quantities[p.id]||0)*p.price,0));
   function blankReseller(){return {id:null as number|null,business:'',person:'',address:'',email:'',phone:'',notes:'',archived:false,method:'Cash' as Method};}
-  function blankProduct(){return {id:null as number|null,name:'',amount:'',archived:false,photo:null as number|null};}
+  function blankProduct(){return {packaging:'',labour:'',id:null as number|null,name:'',amount:'',archived:false,photo:null as number|null};}
   function blankPrinter(){return {id:null as number|null,name:'',model:'',printer_url:'',build_volume:'',measured_watts:undefined as number|undefined,purchase:'',wear:'',notes:'',photo:null as number|null};}
   function blankExpense(){return {id:null as number|null,supplier:'',category:'Filament',spent_on:today(),amount:'',quantity:1 as number|undefined,method:'Other' as Method,receipt:null as number|null,material:'PETG',colour:'',spool_grams:1000 as number|undefined,order_reference:'',order_total:null as number|null};}
   function blankMovement(){
@@ -197,10 +203,10 @@
     show('Reseller');
   }
   function editProduct(p?:Product){
-    product=p?{...p,archived:!!p.archived,amount:euro(p.price)}:blankProduct();
+    product=p?{...p,packaging:p.packaging_cents?euro(p.packaging_cents):'',labour:p.labour_cents?euro(p.labour_cents):'',archived:!!p.archived,amount:euro(p.price)}:blankProduct();
     recipeDraft=ledger.filament_recipes.filter(line=>line.product_id===p?.id)
       .map(line=>({material:line.material,colour:line.colour,grams:String(line.centigrams/100)}));
-    recipeMaterial=recipeDraft[0]?.material??'PETG';
+    recipeMaterial=p?.cost_material??recipeDraft[0]?.material??'PETG';
     const estimate=ledger.print_estimates?.find(entry=>entry.product_id===p?.id);
     slicedSlots=[];slicedCount=estimate?.plate_items??1;
     beforeImport=null;slotColours={};bedWarning=false;sliceFile=null;sliceChoices=[];sliceChoice='';importedSlice='';
@@ -472,7 +478,9 @@
           await write('reseller',{...reseller,assignments:Object.entries(assignments).map(([id,p])=>({product:Number(id),price:p.trim()?cents(p):null}))});break;
         case 'Product':
           if(plateSeconds&&(!slicedCount||!Number.isInteger(slicedCount)||slicedCount<1))throw new Error('Enter the number of items on the plate.');
-          await write('product',{...product,price:cents(product.amount),file,remove_photo:removeFile,recipes:recipeForSave(),
+          await write('product',{...product,cost_material:recipeMaterial,
+            packaging_cents:product.packaging.trim()?cents(product.packaging):0,
+            labour_cents:product.labour.trim()?cents(product.labour):0,price:cents(product.amount),file,remove_photo:removeFile,recipes:recipeForSave(),
             print_estimate:{printer_id:printPrinter,plate_seconds:plateSeconds,plate_items:slicedCount}});break;
         case 'Printer':
           await write('printer',{...printer,purchase_cents:printer.purchase.trim()?cents(printer.purchase):null,wear_cents:printer.wear.trim()?cents(printer.wear):null,file,remove_photo:removeFile});break;
@@ -635,16 +643,45 @@
         {#each ledger.products as p}
           {@const estimate=ledger.print_estimates?.find(entry=>entry.product_id===p.id)}
           {@const printer=estimate&&ledger.printers.find(entry=>entry.id===estimate.printer_id)}
+          {@const cost=ledger.unit_costs?.find(c=>c.id===p.id)}
+          {@const profit=cost?.total!=null?p.price-cost.total:null}
           <article class="panel product">
             {@render photo(p)}
-            {#if estimate}
-              <div class="line"><small>{printDuration(estimate.plate_seconds)} per plate
-                {#if savedRate!==null&&printer&&printer.measured_watts}
-                  / {money(printElectricity(estimate.plate_seconds,printer.measured_watts,savedRate,estimate.plate_items).itemCents)} electricity per item
-                {/if}
-              </small></div>
-            {/if}
             <div class="section-head"><div><h2>{p.name}</h2><p>{money(p.price)}{p.archived?' · Archived':''}</p></div><button onclick={()=>editProduct(p)}>Edit</button></div>
+            <section class="unit-cost">
+              <div><strong>Production cost</strong><strong>{cost?.total!=null?money(cost.total):'Incomplete'}</strong></div>
+              {#if profit!==null}
+                <div class:gain={profit>0} class:loss={profit<0}>
+                  <span>{profit<0?'Est. loss':'Est. profit'}</span>
+                  <strong>{money(Math.abs(profit))}{p.price>0?' · '+(profit*100/p.price).toFixed(1)+'%':''}</strong>
+                </div>
+              {:else}
+                <small>
+                  {#if !cost?.colours.length}Choose a material and enter recipe weights.
+                  {:else if cost.filament===null}Match {cost.colours.filter(c=>c.cents===null).map(c=>c.colour).join(', ')} to a {p.cost_material} purchase.
+                  {:else if !estimate}Add plate time and item count.
+                  {:else if !printer?.measured_watts}Select a printer with measured watts.
+                  {:else}Save the electricity rate in Settings.{/if}
+                </small>
+              {/if}
+              {#if estimate}<small>{printDuration(estimate.plate_seconds)} per plate{cost?.electricity!=null?' · '+money(cost.electricity)+' power per item':''}</small>{/if}
+              {#if cost}
+                <details>
+                  <summary>View cost breakdown</summary>
+                  <small>Per item · {p.cost_material??'No material selected'}</small>
+                  {#each cost.colours as c}
+                    <div><span>{c.colour} · {filamentGrams(c.centigrams/100)}</span><span>{c.cents===null?'Unpriced':money(c.cents)}</span></div>
+                  {/each}
+                  <div><b>Filament</b><b>{cost.filament===null?'—':money(cost.filament)}</b></div>
+                  {#if estimate}<small>{printer?.name??'No printer'} · {printDuration(estimate.plate_seconds)} for {estimate.plate_items} {estimate.plate_items===1?'item':'items'}</small>{/if}
+                  <div><span>Electricity</span><span>{cost.electricity===null?'—':money(cost.electricity)}</span></div>
+                  <div><span>Printer wear</span><span>{cost.wear===null?'—':money(cost.wear)}</span></div>
+                  <div><span>Packaging</span><span>{money(p.packaging_cents??0)}</span></div>
+                  <div><span>Labour</span><span>{money(p.labour_cents??0)}</span></div>
+                  <small>Based on latest matching stock prices and the default selling price. Unset optional costs count as zero.</small>
+                </details>
+              {/if}
+            </section>
           </article>
         {:else}<p class="empty">Add a product and upload a photo from your computer.</p>{/each}
       </section>
@@ -655,7 +692,9 @@
         {#each ledger.orders.filter(o=>(history===null||o.reseller===history)&&(o.business+' '+o.id+' '+o.items.map(i=>i.name+' '+Object.keys(i.teams??{}).join(' ')).join(' ')+' '+o.notes).toLowerCase().includes(search.toLowerCase())) as o (o.id)}
           <details>
             <summary><span><strong>{o.business}</strong><small>#{o.id} · {date(o.ordered_on)}{o.sold_on?' · Sold '+date(o.sold_on):''}</small></span><span class="actions"><span class="badge" data-tone={fulfilmentTone[o.status]}>{o.status}</span><span class="badge" data-tone={paymentTone[paymentLabel(o)]}>{paymentLabel(o)}</span></span><strong>{money(o.total)}</strong></summary>
-            {#each o.items as i}<div class="line"><span>{i.qty} × {i.name} · {money(i.price)} each</span><small>{i.fulfilled}/{i.qty} fulfilled</small></div>
+            {#each o.items as i}<div class="line"><span>{i.qty} × {i.name} · {money(i.price)} each
+              {#if i.sale_cost_cents!=null}<small>At sale · {money(i.sale_cost_cents)} cost each · {money((i.price-i.sale_cost_cents)*i.qty)} estimated line profit</small>{/if}
+            </span><small>{i.fulfilled}/{i.qty} fulfilled</small></div>
               {#if Object.keys(i.teams??{}).length}
                 <div class="line"><small>{Object.entries(i.teams??{}).map(([team,count])=>count+' × '+team).join(' · ')}</small></div>
               {/if}
@@ -995,7 +1034,7 @@
           {#if printer.photo}<label class="check"><input type="checkbox" bind:checked={removeFile}> Remove current photo</label>{/if}
         {:else if editor==='Product'}
           <label>Product name <input required bind:value={product.name} placeholder="Post Savings Box"></label>
-          <label>Default price (?) <input required inputmode="decimal" bind:value={product.amount}></label>
+          <label>Default price (€) <input required inputmode="decimal" bind:value={product.amount}></label>
           <label>Product photo <input type="file" accept="image/jpeg,image/png,image/webp" onchange={upload}></label>
           {#if product.photo}<label class="check"><input type="checkbox" bind:checked={removeFile}> Remove current photo</label>{/if}
           {#if product.id}<label class="check"><input type="checkbox" bind:checked={product.archived}> Archive product</label>{/if}
@@ -1003,6 +1042,34 @@
           <summary><span>Optional print and costing details</span></summary>
           <fieldset>
             <legend>Print estimates and filament recipe</legend>
+            <div class="fields">
+              <label>Packaging (€ per item)<input inputmode="decimal" placeholder="0.00" bind:value={product.packaging}></label>
+              <label>Labour (€ per item)<input inputmode="decimal" bind:value={product.labour}></label>
+            </div>
+            <div class="unit-cost" aria-live="polite">
+              {#if !liveCost}
+                <small>Enter euro amounts with up to two decimal places.</small>
+              {:else}
+                <div><span>Packaging + labour</span><strong>{money(liveCost.extras)}</strong></div>
+                {#if liveCost.total!==null}
+                  <div><span>Production cost per item</span><strong>{money(liveCost.total)}</strong></div>
+                  {#if liveCost.profit!==null}
+                    <div class:gain={liveCost.profit>0} class:loss={liveCost.profit<0}>
+                      <span>{liveCost.profit<0?'Estimated loss':'Estimated profit'}</span>
+                      <strong>{money(Math.abs(liveCost.profit))}{liveCost.margin!==null?' · '+liveCost.margin.toFixed(1)+'%':''}</strong>
+                    </div>
+                  {/if}
+                {:else}
+                  <small>Complete the filament and electricity estimates to see the full cost.</small>
+                {/if}
+              {/if}
+            </div>
+            <small>Blank allowances count as €0. They do not record expenses. The selected recipe material is used for costing.</small>
+            {#if !plateSeconds}
+              <label>Plate time in minutes, if entering manually
+                <input type="number" min="1" max="144000" step="1" onchange={e=>{if(e.currentTarget.valueAsNumber>0)plateSeconds=e.currentTarget.valueAsNumber*60;}}>
+              </label>
+            {/if}
             <label>{readingSlice?'Reading sliced file...':'Import 3MF or G-code'} <input type="file" accept=".gcode,.3mf" disabled={readingSlice} onchange={importSlice}></label>
             {#if importedSlice}<p role="status">Read {importedSlice}{slicedSlots.length?' / review the weights below':''}.</p>{/if}
             {#if bedWarning}<p role="alert">The slicer flagged a high bed temperature for this filament. Check the profile before printing.</p>{/if}

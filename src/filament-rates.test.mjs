@@ -3,7 +3,7 @@ import test from 'node:test';
 import { parseGeeetechOrder } from './geeetech.ts';
 import { readSlicedFile, readSlicedFilament, readSlicedPlate, readSlicedSeconds, printElectricity } from './sliced-file.ts';
 import { strToU8, zipSync } from 'fflate';
-import { cents, filamentRates, groupFilament, parseSupplierOrder } from './types.ts';
+import { previewUnitCost, cents, filamentRates, groupFilament, parseSupplierOrder } from './types.ts';
 
 test('print time uses total plate duration and electricity is divided by items', async () => {
   const file=new File(['; model printing time: 4h 33m 42s; total estimated time: 4h 34m\n'], 'plate.gcode');
@@ -134,4 +134,16 @@ test('convert volume or length only with known material parameters',()=>{
   assert.equal(readSlicedFilament('; filament used [cm3] = 0,10\n; filament_density = 1,1.25')[0].grams,12.5);
   assert.equal(readSlicedFilament('; filament used [mm] = 1000\n; filament_density = 1.25\n; filament_diameter = 1.75')[0].grams,3.0066);
   assert.throws(()=>readSlicedFilament('; filament used [mm] = 1000'));
+});
+
+test('live labour entry updates unit cost and profit without inventing missing costs',()=>{
+  const quote=(labour)=>previewUnitCost(200,6.044,15,'0.10',labour,'7.00');
+  assert.equal(quote('').total,231);
+  const updated=quote('1,50');
+  assert.equal(updated.total,381);
+  assert.equal(updated.profit,319);
+  assert.equal(updated.margin.toFixed(1),'45.6');
+  assert.equal(quote('0.001'),null);
+  assert.equal(previewUnitCost(null,6,15,'','1','7').total,null);
+  assert.equal(previewUnitCost(200,6,15,'','1','0').margin,null);
 });
