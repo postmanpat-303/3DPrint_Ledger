@@ -226,6 +226,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            slice_snapmaker,
             read_ledger,
             write_ledger,
             attachment,
@@ -240,4 +241,71 @@ fn main() {
         ])
         .run(tauri::generate_context!())
         .expect("Could not start 3DPrint Ledger");
+}
+
+#[tauri::command]
+async fn slice_snapmaker(request: tauri::ipc::Request<'_>) -> Result<tauri::ipc::Response, String> {
+    let tauri::ipc::InvokeBody::Raw(data) = request.body() else {
+        return Err("Choose a 3MF project.".into());
+    };
+    if data.len() > 100 * 1024 * 1024 || !data.starts_with(b"PK\x03\x04") {
+        return Err("Choose a 3MF project under 100 MB.".into());
+    }
+    let bytes = data.clone();
+    tauri::async_runtime::spawn_blocking(move || slice_project(bytes))
+        .await
+        .map_err(message)?
+        .map(tauri::ipc::Response::new)
+}
+
+#[cfg(not(windows))]
+fn slice_project(_: Vec<u8>) -> Result<Vec<u8>, String> {
+    Err("Export a sliced plate from the slicer on this computer.".into())
+}
+
+#[cfg(windows)]
+fn slice_project(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    let exe = Path::new(r"C:\Program Files\Snapmaker_Orca\snapmaker-orca.exe");
+    if !exe.is_file() {
+        return Err("Snapmaker Orca was not found in Program Files. Import a sliced plate instead.".into());
+    }
+    let temp = tempfile::tempdir().map_err(message)?;
+    let input = temp.path().join("project.3mf");
+    std::fs::write(&input, bytes).map_err(message)?;
+    let mut child = Command::new(exe)
+        .current_dir(temp.path())
+        .args(["--slice", "1", "--outputdir"])
+        .arg(temp.path())
+        .args(["--export-3mf", "estimate.3mf"])
+        .arg(input)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(0x08000000)
+        .spawn()
+        .map_err(message)?;
+    let start = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().map_err(message)? {
+            if !status.success() {
+                return Err("Snapmaker Orca could not slice plate 1. Check the project and printer profile in Orca.".into());
+            }
+            break;
+        }
+        if start.elapsed() > Duration::from_secs(300) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("Slicing exceeded five minutes. Export a sliced plate from Orca.".into());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let output = temp.path().join("estimate.3mf");
+    if std::fs::metadata(&output).map_err(|_| "Orca produced no sliced plate.")?.len() > 100 * 1024 * 1024 {
+        return Err("Sliced file exceeds 100 MB.".into());
+    }
+    std::fs::read(output).map_err(message)
 }
