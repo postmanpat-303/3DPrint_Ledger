@@ -471,7 +471,7 @@
         <section class="panel">
           <div class="section-head"><div><h2>Production queue</h2><p>{openOrders.length} open orders</p></div><button onclick={()=>go('Orders')}>All orders</button></div>
           {#each openOrders.slice(0,8) as o}
-            <div class="line"><div><strong>{o.business}</strong><small>#{o.id} � {o.items.filter(i=>i.qty>i.fulfilled).map(i=>(i.qty-i.fulfilled)+' � '+i.name).join(', ')}</small></div><span class="badge" data-tone={fulfilmentTone[o.status]}>{o.status}</span></div>
+            <div class="line"><div><strong>{o.business}</strong><small>#{o.id} · {o.items.filter(i=>i.qty>i.fulfilled).map(i=>(i.qty-i.fulfilled)+' × '+i.name).join(', ')}</small></div><span class="badge" data-tone={fulfilmentTone[o.status]}>{o.status}</span></div>
           {:else}<p class="empty">New orders appear here until they're fulfilled.</p>{/each}
         </section>
         {#if !ledger.resellers.length||!ledger.products.length}
@@ -489,7 +489,7 @@
       <section class="cards">
         {#each ledger.resellers.filter(r=>(r.business+' '+r.person).toLowerCase().includes(search.toLowerCase())) as r}
           <article class="panel reseller">
-            <div class="section-head"><div><h2>{r.business}</h2><p>{r.person} � {r.method}</p></div>{#if r.archived}<span class="badge">Archived</span>{/if}</div>
+            <div class="section-head"><div><h2>{r.business}</h2><p>{r.person} · {r.method}</p></div>{#if r.archived}<span class="badge">Archived</span>{/if}</div>
             <div class="line"><span>Outstanding</span><strong>{money(ledger.orders.filter(o=>o.reseller===r.id&&o.sold_on).reduce((s,o)=>s+o.total-o.paid,0))}</strong></div>
             <div class="actions padded"><button onclick={()=>editReseller(r)}>Edit</button><button onclick={()=>{go('Orders');history=r.id;}}>History</button>{#if !r.archived}<button class="primary" onclick={()=>newOrder(r.id)}>Order</button>{/if}</div>
           </article>
@@ -509,7 +509,7 @@
                 {/if}
               </small></div>
             {/if}
-            <div class="section-head"><div><h2>{p.name}</h2><p>{money(p.price)}{p.archived?' � Archived':''}</p></div><button onclick={()=>editProduct(p)}>Edit</button></div>
+            <div class="section-head"><div><h2>{p.name}</h2><p>{money(p.price)}{p.archived?' · Archived':''}</p></div><button onclick={()=>editProduct(p)}>Edit</button></div>
           </article>
         {:else}<p class="empty">Add a product and upload a photo from your computer.</p>{/each}
       </section>
@@ -519,15 +519,15 @@
       <section class="panel order-list">
         {#each ledger.orders.filter(o=>(history===null||o.reseller===history)&&(o.business+' '+o.id+' '+o.items.map(i=>i.name+' '+Object.keys(i.teams??{}).join(' ')).join(' ')+' '+o.notes).toLowerCase().includes(search.toLowerCase())) as o (o.id)}
           <details>
-            <summary><span><strong>{o.business}</strong><small>#{o.id} � {date(o.ordered_on)}{o.sold_on?' � Sold '+date(o.sold_on):''}</small></span><span class="actions"><span class="badge" data-tone={fulfilmentTone[o.status]}>{o.status}</span><span class="badge" data-tone={paymentTone[paymentLabel(o)]}>{paymentLabel(o)}</span></span><strong>{money(o.total)}</strong></summary>
-            {#each o.items as i}<div class="line"><span>{i.qty} � {i.name} � {money(i.price)} each</span><small>{i.fulfilled}/{i.qty} fulfilled</small></div>
+            <summary><span><strong>{o.business}</strong><small>#{o.id} · {date(o.ordered_on)}{o.sold_on?' · Sold '+date(o.sold_on):''}</small></span><span class="actions"><span class="badge" data-tone={fulfilmentTone[o.status]}>{o.status}</span><span class="badge" data-tone={paymentTone[paymentLabel(o)]}>{paymentLabel(o)}</span></span><strong>{money(o.total)}</strong></summary>
+            {#each o.items as i}<div class="line"><span>{i.qty} × {i.name} · {money(i.price)} each</span><small>{i.fulfilled}/{i.qty} fulfilled</small></div>
               {#if Object.keys(i.teams??{}).length}
                 <div class="line"><small>{Object.entries(i.teams??{}).map(([team,count])=>count+' × '+team).join(' · ')}</small></div>
               {/if}
             {/each}
             {#if o.notes}<div class="line"><div><strong>Order notes</strong><div style="white-space: pre-wrap; overflow-wrap: anywhere">{o.notes}</div></div></div>{/if}
             {#each ledger.payments.filter(p=>p.lines.some(l=>l.order_id===o.id)) as p}
-              <div class="line"><span>{p.amount<0?'Refund':'Payment'} � {date(p.paid_on)} � {p.method}{p.note?' � '+p.note:''}</span><strong>{money(p.lines.find(l=>l.order_id===o.id)?.amount??0)}</strong></div>
+              <div class="line"><span>{p.amount<0?'Refund':'Payment'} · {date(p.paid_on)} · {p.method}{p.note?' · '+p.note:''}</span><strong>{money(p.lines.find(l=>l.order_id===o.id)?.amount??0)}</strong></div>
             {/each}
             <div class="actions padded">
               {#if o.status!=='Fulfilled'}
@@ -707,7 +707,7 @@
         <h2>Backups</h2><p>Use an existing NAS folder or mapped drive. The live ledger stays on this PC.</p>
         <label>Backup folder <input bind:value={folder} placeholder={'\\\\NAS\\Workshop\\Ledger'}></label>
         <div class="actions"><button disabled={nasBusy} onclick={()=>backup(false)}>Save folder</button><button class="primary" disabled={nasBusy||!ledger.settings.backup_folder} onclick={()=>backup(true)}>{nasBusy?'Working.':'Back up now'}</button></div>
-        <p>Last success � {ledger.settings.backup_success?new Date(ledger.settings.backup_success).toLocaleString('en-IE'):'No backup yet'}</p>
+        <p>Last success · {ledger.settings.backup_success?new Date(ledger.settings.backup_success).toLocaleString('en-IE'):'No backup yet'}</p>
         {#if ledger.settings.backup_error}<p class="error">{ledger.settings.backup_error}</p>{/if}
         <p>Runs daily while the ledger is open. An unavailable folder is retried in 15 minutes.</p>
       </section>
@@ -729,7 +729,7 @@
 
   <dialog aria-labelledby="editor-title" bind:this={dialog} oncancel={event=>{event.preventDefault();if(!busy)close();}}>
     <form onsubmit={submit}>
-      <div class="dialog-title"><h2 id="editor-title">{editor}</h2><button type="button" aria-label="Close" onclick={close} disabled={busy}>�</button></div>
+      <div class="dialog-title"><h2 id="editor-title">{editor}</h2><button type="button" aria-label="Close" onclick={close} disabled={busy}>×</button></div>
       <div class="dialog-content">
         {#if editor==='Reseller'}
           <div class="fields">
@@ -929,7 +929,7 @@
           {#if expense.receipt}<label class="check"><input type="checkbox" bind:checked={removeFile}> Remove current receipt</label>{/if}
         {:else if editor==='New order'}
           <div class="fields">
-            <label>Reseller <select bind:value={owner} onchange={()=>{quantities={};teamQuantities={};}}><option value={0} disabled>Select a reseller</option>{#each ledger.resellers.filter(r=>!r.archived) as r}<option value={r.id}>{r.business} � {r.person}</option>{/each}</select></label>
+            <label>Reseller <select bind:value={owner} onchange={()=>{quantities={};teamQuantities={};}}><option value={0} disabled>Select a reseller</option>{#each ledger.resellers.filter(r=>!r.archived) as r}<option value={r.id}>{r.business} · {r.person}</option>{/each}</select></label>
             <label>Order date <input required type="date" bind:value={orderDate}></label>
           </div>
           {#if owner}<div><button type="button" disabled={!ledger.orders.some(o=>o.reseller===owner)} onclick={repeat}>Repeat last order</button></div>{/if}
@@ -992,7 +992,7 @@
           <p>Order #{target.id} for {target.business}</p>
           <label>Order notes <textarea rows="4" bind:value={orderNotes}></textarea></label>
         {:else if editor==='Mark as sold'&&target}
-          <div class="sale-total"><span>{target.business} � Remaining balance</span><strong>{money(target.total-target.paid)}</strong></div>
+          <div class="sale-total"><span>{target.business} · Remaining balance</span><strong>{money(target.total-target.paid)}</strong></div>
           <div class="fields">
             <label>Sale date <input required type="date" bind:value={soldOn}></label>
             {#if fulfilled}<label>Fulfilment date <input required type="date" bind:value={fulfilledOn}></label>{/if}
@@ -1002,7 +1002,7 @@
           {#if paid}<div class="fields"><label>Payment date <input required type="date" bind:value={paidOn}></label><label>Method <select bind:value={method}>{@render methodOptions()}</select></label></div>{/if}
         {:else if editor==='Fulfil items'&&target}
           <label>Fulfilment date <input required type="date" bind:value={fulfilledOn}></label>
-          {#each target.items.filter(i=>i.qty>i.fulfilled) as i}<label>{i.name} � {i.qty-i.fulfilled} remaining <input type="number" min="0" max={i.qty-i.fulfilled} step="1" bind:value={quantities[i.product]}></label>{/each}
+          {#each target.items.filter(i=>i.qty>i.fulfilled) as i}<label>{i.name} · {i.qty-i.fulfilled} remaining <input type="number" min="0" max={i.qty-i.fulfilled} step="1" bind:value={quantities[i.product]}></label>{/each}
         {:else if editor==='Record payment'}
           <div class="fields">
             <label>Reseller <select value={owner} onchange={event=>payer(Number(event.currentTarget.value))}><option value={0} disabled>Choose reseller</option>{#each ledger.resellers as r}<option value={r.id}>{r.business}</option>{/each}</select></label>
@@ -1012,7 +1012,7 @@
           <label class="check"><input type="checkbox" bind:checked={refund} onchange={()=>amounts={}}> Refund or reverse a receipt</label>
           <label>{refund?'Reason':'Note'} <input required={refund} bind:value={note}></label>
           <fieldset><legend>Allocate across orders</legend>
-            {#each balances as o}<div class="line assignment"><label for={'allocation-'+o.id}>#{o.id} � {date(o.ordered_on)} � {money(refund?o.paid:o.total-o.paid)}</label><input id={'allocation-'+o.id} aria-label={'Order '+o.id+' allocation in euro'} placeholder="?0.00" inputmode="decimal" bind:value={amounts[o.id]}></div>
+            {#each balances as o}<div class="line assignment"><label for={'allocation-'+o.id}>#{o.id} · {date(o.ordered_on)} · {money(refund?o.paid:o.total-o.paid)}</label><input id={'allocation-'+o.id} aria-label={'Order '+o.id+' allocation in euro'} placeholder="€0.00" inputmode="decimal" bind:value={amounts[o.id]}></div>
             {:else}<p>{owner?'No eligible order balances.':'Select a reseller to see their orders.'}</p>{/each}
           </fieldset>
         {:else if editor==='Use filament'}
