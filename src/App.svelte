@@ -43,7 +43,8 @@
   let importReference=$state('');
   let importMethod=$state<Method>('Other');
   const geeetechOrder=$derived(parseGeeetechOrder(importText));
-  const stockImages=$derived(new Map(ledger.expenses.map(e=>[e.id,e.stock_image])));
+  const stockImages=$derived(new Map(ledger.expenses.map(e=>[e.id,e.stock_photo?photos[e.stock_photo]:e.stock_image])));
+  let filamentDetails=$state({id:0,colour:'',supplier:'',spent_on:''});
   let loaded=$state(false), busy=$state(false), nasBusy=$state(false), dark=$state(false);
   let error=$state(''), notice=$state(''), search=$state(''), editor=$state('');
   let month=$state(today().slice(0,7)), folder=$state(''), restorePath=$state('');
@@ -108,7 +109,11 @@
   function fail(e:unknown){error=e instanceof Error?e.message:String(e);}
   async function refresh(){
     ledger=await invoke<Ledger>('read_ledger');
-    const needed=new Set([...ledger.products,...ledger.printers].flatMap(p=>p.photo===null||photos[p.photo]?[]:[p.photo]));
+    const needed=new Set([
+      ...ledger.products.map(p=>p.photo),
+      ...ledger.printers.map(p=>p.photo),
+      ...ledger.expenses.map(e=>e.stock_photo),
+    ].filter((id):id is number=>id!=null&&!photos[id]));
     await Promise.all([...needed].map(async id=>{
       try {const f=await invoke<Attachment>('attachment',{id});photos[id]='data:'+f.mime+';base64,'+f.data;}catch(e){fail(e);}
     }));
@@ -224,6 +229,12 @@
     return [...weights.values()];
   }
   function editExpense(e?:Expense){expense=e?{...e,amount:euro(e.cents),material:e.material??'',colour:e.colour??'',spool_grams:e.spool_grams??undefined,order_reference:e.order_reference??''}:blankExpense();supplierSummary='';file=null;removeFile=false;show('Expense');}
+  function editFilamentDetails(id:number){
+    const entry=ledger.expenses.find(e=>e.id===id);
+    if(!entry)return;
+    filamentDetails={id,colour:entry.colour??'',supplier:entry.supplier,spent_on:entry.spent_on};
+    file=null;removeFile=false;show('Edit filament details');
+  }
   function buyFilamentAgain(lot:FilamentLot){
     editExpense();
     expense.supplier=lot.supplier;
@@ -366,6 +377,10 @@
         case 'Expense':
           await write('expense',{...expense,cents:cents(expense.amount),file,remove_receipt:removeFile});
           if(page==='Filament'&&expense.id===null){filamentPurchase=null;search='';}
+          break;
+        case 'Edit filament details':
+          await write('filament_details',{id:filamentDetails.id,colour:filamentDetails.colour,file,remove_photo:removeFile});
+          search='';
           break;
         case 'Record filament':
           await write('filament_event',{...movement,grams:Math.round((movement.kilos??0)*1000)});break;
@@ -603,6 +618,7 @@
                 <div class="actions">
                   <span class="badge" data-tone={filamentTone[stockLabel(group.remaining)]}>{stockLabel(group.remaining)}</span>
                   <button class="primary purple" disabled={!group.lots.some(lot=>lot.remaining_grams>=1)} onclick={()=>recordStockUse(group)}>Use filament</button>
+                  {#if group.lots.length===1}<button onclick={()=>editFilamentDetails(group.lots[0].expense_id)}>Edit filament details</button>{/if}
                   <button onclick={()=>buyFilamentAgain(group.lots[0])}>Buy again</button>
                 </div>
               </div>
@@ -623,6 +639,7 @@
                     <button class="primary purple" disabled={lot.remaining_grams<1} onclick={()=>recordMovement(lot,'Used')}>Record use</button>
                     <button disabled={lot.remaining_grams<1} onclick={()=>recordMovement(lot,'Waste')}>Record waste</button>
                     <button disabled={lot.manual_used_grams<=0} onclick={()=>recordMovement(lot,'Return')}>Return to stock</button>
+                    {#if group.lots.length>1}<button onclick={()=>editFilamentDetails(lot.expense_id)}>Edit filament details</button>{/if}
                     <button onclick={()=>viewExpense(lot.expense_id)}>View expense</button>
                   </div>
                   {#if events.length}
@@ -660,7 +677,7 @@
             <summary><span>Purchases missing a roll weight ({filamentUntracked.length})</span></summary>
             <ul>
               {#each filamentUntracked as entry (entry.id)}
-                <li><strong>{entry.supplier}</strong><span>{date(entry.spent_on)} / {money(entry.cents)}</span><button onclick={()=>editExpense(entry)}>Add roll weight</button></li>
+                <li><strong>{entry.supplier}</strong><span>{date(entry.spent_on)} / {money(entry.cents)}</span><button onclick={()=>editFilamentDetails(entry.id)}>Edit filament details</button><button onclick={()=>editExpense(entry)}>Add roll weight</button></li>
               {/each}
             </ul>
           </details>
@@ -885,6 +902,18 @@
           {:else if importText.trim()}
             <p role="status">Include the filament links, quantities, colours and the complete EUR order totals.</p>
           {/if}
+        {:else if editor==='Edit filament details'}
+          <p>{filamentDetails.supplier} · {date(filamentDetails.spent_on)}</p>
+          <label>Colour <input maxlength="100" bind:value={filamentDetails.colour} placeholder="Unspecified colour"></label>
+          {#if !removeFile&&(file||stockImages.get(filamentDetails.id))}
+            <img class="filament-photo-preview" alt="Filament preview"
+              src={file?'data:'+file.mime+';base64,'+file.data:stockImages.get(filamentDetails.id)}
+              referrerpolicy="no-referrer">
+          {/if}
+          <label>Filament image <input type="file" accept="image/jpeg,image/png,image/webp" onchange={upload}></label>
+          {#if stockImages.get(filamentDetails.id)}
+            <label class="check"><input type="checkbox" bind:checked={removeFile} onchange={()=>{if(removeFile)file=null;}}> Remove current image</label>
+          {/if}
         {:else if editor==='Expense'}
           <div class="actions" role="group" aria-label="Supplier shortcuts">
             {#each ['Amazon.ie','Geeetech','AliExpress'] as supplier}
@@ -1049,6 +1078,7 @@
 </div>
 
 <style>
+  .filament-photo-preview { width:128px; height:128px; object-fit:contain; border-radius:8px; background:var(--chip); }
   button.danger { color:var(--error); }
   button.primary.danger { color:#fff; background:#a02036; }
   .football-teams { padding:8px 12px; border:1px solid var(--border); border-radius:8px; }
