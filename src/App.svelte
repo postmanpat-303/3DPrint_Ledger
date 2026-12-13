@@ -56,7 +56,9 @@
   let filamentPurchase=$state<number|null>(null);
   let movement=$state(blankMovement());
   let stockUse=$state({request:'', lots:[] as number[], label:'', kilos:undefined as number|undefined, used_on:''});
-  const filamentStock=$derived(ledger.filament??[]);
+  const filamentStock=$derived(ledger.filament.filter(lot=>!lot.stock_retired));
+  const retiredFilament=$derived(ledger.filament.filter(lot=>lot.stock_retired));
+  let stockRemoval=$state<FilamentLot|null>(null);
   const filamentActivity=$derived(ledger.filament_events??[]);
   const filamentGroups=$derived(groupFilament(filamentStock));
   const filamentUntracked=$derived(ledger.expenses.filter(entry=>entry.category==='Filament'&&!entry.spool_grams));
@@ -399,6 +401,18 @@
           await write('filament_details',{id:filamentDetails.id,colour:filamentDetails.colour,file,remove_photo:removeFile});
           search='';
           break;
+        case 'Remove filament from stock':
+          if(stockRemoval)await write('retire_filament',{id:stockRemoval.expense_id});
+          filamentPurchase=null;
+          break;
+        case 'Reset filament stock':
+          await write('reset_filament_stock',{});
+          filamentPurchase=null;search='';
+          break;
+        case 'Restore filament to stock':
+          if(stockRemoval)await write('restore_filament',{id:stockRemoval.expense_id});
+          search='';
+          break;
         case 'Record filament':
           await write('filament_event',{...movement,grams:Math.round((movement.kilos??0)*1000)});break;
         case 'Use filament':
@@ -480,7 +494,7 @@
           {:else if page==='Products'}<button class="primary purple" onclick={()=>editProduct()}>+ Product</button>
           {:else if page==='Printers'}<button class="primary purple" onclick={()=>editPrinter()}>+ Add printer</button>
           {:else if page==='Expenses'}<button onclick={importGeeetech}>Import Geeetech order</button><button class="primary amber" onclick={()=>editExpense()}>+ Expense</button>
-          {:else if page==='Filament'}<button onclick={importGeeetech}>Import Geeetech order</button><button class="primary amber" onclick={()=>editExpense()}>+ Filament purchase</button>
+          {:else if page==='Filament'}{#if filamentStock.length}<button onclick={()=>show('Reset filament stock')}>Reset stock</button>{/if}<button onclick={importGeeetech}>Import Geeetech order</button><button class="primary amber" onclick={()=>editExpense()}>+ Filament purchase</button>
           {:else if page==='Orders'||page==='Overview'}
             {#if page==='Orders'}<button onclick={()=>payment()}>Record payment</button>{/if}
             <button class="primary" onclick={()=>newOrder(history??0)}>+ New order</button>
@@ -605,7 +619,7 @@
             </div>
             <strong>{money(e.cents)}</strong>
             <div class="actions">
-              {#if e.category==='Filament' && e.spool_grams}<button onclick={()=>viewFilament(e.id)}>View stock</button>{/if}
+              {#if filamentStock.some(lot=>lot.expense_id===e.id)}<button onclick={()=>viewFilament(e.id)}>View stock</button>{/if}
               {#if e.receipt}<button onclick={()=>receipt(e.receipt!)}>Receipt</button>{/if}
               {#if !e.supplier_order_id}<button onclick={()=>editExpense(e)}>Edit</button>{/if}
             </div>
@@ -658,6 +672,7 @@
                     <button disabled={lot.manual_used_grams<=0} onclick={()=>recordMovement(lot,'Return')}>Return to stock</button>
                     {#if group.lots.length>1}<button onclick={()=>editFilamentDetails(lot.expense_id)}>Edit filament details</button>{/if}
                     <button onclick={()=>viewExpense(lot.expense_id)}>View expense</button>
+                    <button class="danger" onclick={()=>{stockRemoval=lot;show('Remove filament from stock');}}>Remove from stock</button>
                   </div>
                   {#if events.length}
                     <details class="filament-history">
@@ -686,6 +701,23 @@
             <div><h2>Start with a filament purchase</h2><p>Enter the roll count and weight per roll to track stock. You can also add a roll weight to an existing filament expense.</p></div>
           </div>
           <div class="actions padded"><button class="primary amber" onclick={()=>editExpense()}>Add filament purchase</button><button onclick={()=>go('Expenses')}>View expenses</button></div>
+        </section>
+      {/if}
+      {#if retiredFilament.length}
+        <section class="panel filament-untracked">
+          <details class="filament-history">
+            <summary><span>Removed from stock ({retiredFilament.length})</span></summary>
+            <ul>
+              {#each retiredFilament as lot (lot.expense_id)}
+                <li>
+                  <strong>{lot.material||'Unspecified material'} / {lot.colour||'Unspecified colour'}</strong>
+                  <span>{lot.supplier} · {date(lot.spent_on)}</span>
+                  <span>{filamentKilograms(lot.remaining_grams)} at removal</span>
+                  <button onclick={()=>{stockRemoval=lot;show('Restore filament to stock');}}>Restore to stock</button>
+                </li>
+              {/each}
+            </ul>
+          </details>
         </section>
       {/if}
       {#if filamentUntracked.length}
@@ -928,6 +960,14 @@
           {:else if importText.trim()}
             <p role="status">Include the filament links, quantities, colours and the complete EUR order totals.</p>
           {/if}
+        {:else if editor==='Remove filament from stock'&&stockRemoval}
+          <p>Remove the {stockRemoval.colour||'unspecified colour'} {stockRemoval.material||'filament'} purchase from {stockRemoval.supplier} on {date(stockRemoval.spent_on)}?</p>
+          <p>Its expense and usage history are kept. You can restore the purchase from Filament.</p>
+        {:else if editor==='Reset filament stock'}
+          <p>Remove all {filamentStock.length} tracked purchases from active stock to start a new stocktake?</p>
+          <p>Expenses and usage history are kept. You can restore individual purchases from Filament.</p>
+        {:else if editor==='Restore filament to stock'&&stockRemoval}
+          <p>Restore {filamentKilograms(stockRemoval.remaining_grams)} of {stockRemoval.colour||'unspecified colour'} filament from {stockRemoval.supplier} to active stock?</p>
         {:else if editor==='Edit filament details'}
           <p>{filamentDetails.supplier} · {date(filamentDetails.spent_on)}</p>
           <label>Colour <input maxlength="100" bind:value={filamentDetails.colour} placeholder="Unspecified colour"></label>
@@ -1097,7 +1137,7 @@
       <div class="dialog-footer">
         {#if editor==='New order'}<strong>{money(total)}</strong>{/if}
         <button type="button" onclick={close} disabled={busy}>Cancel</button>
-        <button class="primary" class:green={editor==='Mark as sold'} class:danger={editor==='Delete order'} disabled={busy||(editor==='New order'&&!chosen.length)||(editor==='Record filament'&&movementLimit===0)||(editor==='Import Geeetech order'&&!geeetechOrder)}>{busy?'Saving.':editor==='Mark as sold'?'Confirm sale':editor==='Restore backup'?'Restore ledger':editor==='Delete order'?'Delete order':editor==='New order'?'Save order':editor==='Import Geeetech order'?'Save purchase':'Save'}</button>
+        <button class="primary" class:green={editor==='Mark as sold'} class:danger={['Delete order','Remove filament from stock','Reset filament stock'].includes(editor)} disabled={busy||(editor==='New order'&&!chosen.length)||(editor==='Record filament'&&movementLimit===0)||(editor==='Import Geeetech order'&&!geeetechOrder)}>{busy?'Saving.':editor==='Mark as sold'?'Confirm sale':editor==='Restore backup'?'Restore ledger':editor==='Delete order'?'Delete order':editor==='Remove filament from stock'?'Remove from stock':editor==='Reset filament stock'?'Reset stock':editor==='Restore filament to stock'?'Restore to stock':editor==='New order'?'Save order':editor==='Import Geeetech order'?'Save purchase':'Save'}</button>
       </div>
     </form>
   </dialog>
