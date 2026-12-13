@@ -113,14 +113,14 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: packages
-      - name: Publish 0.1.7
+      - name: Publish 0.1.8
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          if gh release view v0.1.7 >/dev/null 2>&1; then
+          if gh release view v0.1.8 >/dev/null 2>&1; then
             exit 0
           fi
-          gh release create v0.1.7 packages/Windows-x64/*.exe packages/Linux-x64/*.deb packages/screenshots/*.png \
-            --target "$GITHUB_SHA" --latest --title "3DPrint Ledger 0.1.7" \
-            --notes "Import filament weights and print time from supported sliced 3MF files and estimate material costs using matching stock prices. Model-only files need slicing first. Remove individual filament purchases from active stock or reset the stock list for a recount. Restore entries without losing expense or usage history. Back up your ledger before upgrading."
+          gh release create v0.1.8 packages/Windows-x64/*.exe packages/Linux-x64/*.deb packages/screenshots/*.png \
+            --target "$GITHUB_SHA" --latest --title "3DPrint Ledger 0.1.8" \
+            --notes "Import a sliced 3MF or G-code file to review grams by colour and print time. Match colours to stock purchases for per-colour costs and a combined filament and electricity estimate per item. On Windows, choose a plate and slice a trusted project locally with Snapmaker Orca, Bambu Studio or OrcaSlicer installed in its default location. On either platform, you can enter preview weights when a project contains filament settings but no sliced estimates. Back up your ledger before upgrading."
