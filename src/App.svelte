@@ -72,6 +72,21 @@
   const filamentTotal=$derived(filamentStock.reduce((sum,lot)=>sum+lot.remaining_grams,0));
   const filamentValue=$derived(filamentStock.reduce((sum,lot)=>sum+Math.round(lot.cents*(lot.remaining_grams/lot.bought_grams)),0));
   const filamentLow=$derived(filamentGroups.filter(group=>stockLabel(group.lots)!=='In stock').length);
+  const recipeFilamentCost=$derived.by(()=>{
+    const lines=recipeDraft.filter(line=>line.material===recipeMaterial);
+    if(!lines.length)return null;
+    let centsPerItem=0;
+    for(const line of lines){
+      const colour=line.colour.trim().toLowerCase();
+      const grams=Number(line.grams.replace(',','.'));
+      const purchase=filamentStock.filter(lot=>lot.material?.trim().toUpperCase()===line.material
+        && lot.colour?.trim().toLowerCase()===colour && lot.bought_grams>0)
+        .sort((a,b)=>b.spent_on.localeCompare(a.spent_on)||b.expense_id-a.expense_id)[0];
+      if(!colour||!Number.isFinite(grams)||grams<=0||!purchase)return null;
+      centsPerItem+=grams*purchase.cents/purchase.bought_grams;
+    }
+    return centsPerItem;
+  });
   const movementLot=$derived(filamentStock.find(lot=>lot.expense_id===movement.expense_id));
   const movementLimit=$derived(movementLot?(movement.kind==='Return'?movementLot.manual_used_grams:Math.floor(movementLot.remaining_grams)):0);
   let supplierSummary=$state('');
@@ -841,7 +856,7 @@
           <summary><span>Optional print and costing details</span></summary>
           <fieldset>
             <legend>Print estimates and filament recipe</legend>
-            <label>{readingSlice?'Reading sliced file...':'Import sliced plate'} <input type="file" accept=".gcode,.3mf" disabled={readingSlice} onchange={importSlice}></label>
+            <label>{readingSlice?'Reading sliced file...':'Import 3MF or G-code'} <input type="file" accept=".gcode,.3mf" disabled={readingSlice} onchange={importSlice}></label>
             {#if importedSlice}<p role="status">Read {importedSlice}{slicedSlots.length?' / review the weights below':''}.</p>{/if}
             {#if sliceChoices.length}
               <label>Plate in {sliceFile?.name}
@@ -867,7 +882,7 @@
             {/if}
             {#if slicedSlots.length}
               {#if !plateSeconds}<p>The slicer export did not include a readable print duration.</p>{/if}
-              <div class="line"><strong>Sliced plate weights</strong>{#if !plateSeconds}<label>Identical items on plate <input type="number" min="1" step="1" bind:value={slicedCount}></label>{/if}</div>
+              <div class="line"><strong>Sliced plate weights · {filamentGrams(slicedSlots.reduce((sum,slot)=>sum+slot.grams,0))} total</strong>{#if !plateSeconds}<label>Identical items on plate <input type="number" min="1" step="1" bind:value={slicedCount}></label>{/if}</div>
               {#each slicedSlots as slot (slot.slot)}
                 <div class="line">
                   <span>{#if slot.swatch}<i class="slice-swatch" style:background={slot.swatch}></i>{/if} Slot {slot.slot}{slot.material?' / '+slot.material:''}</span>
@@ -892,6 +907,14 @@
                 </div>
               {/if}
             {/each}
+            {#if recipeFilamentCost!==null}
+              <div class="sale-total">
+                <span>Estimated filament · latest matching purchase prices</span>
+                <strong>{money(recipeFilamentCost)} per item</strong>
+              </div>
+            {:else if recipeDraft.some(line=>line.material===recipeMaterial)}
+              <small>Match each recipe colour to a recorded filament purchase to estimate its cost.</small>
+            {/if}
             <datalist id="stock-colours">
               {#each [...new Set(filamentStock.filter(lot=>lot.material?.toUpperCase()===recipeMaterial).flatMap(lot=>lot.colour?[lot.colour]:[]))] as colour}
                 <option value={colour}></option>
