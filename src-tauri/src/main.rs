@@ -237,6 +237,7 @@ fn main() {
             export_csv,
             updates::app_version,
             updates::check_for_update,
+            updates::open_coffee,
             updates::open_project,
             updates::open_update_download
         ])

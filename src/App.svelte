@@ -70,10 +70,10 @@
   let creditSearch=$state('');
   const credits=__LEDGER_CREDITS__;
   const repository='https://github.com/postmanpat-303/3DPrint_Ledger';
-  function openProject(event:MouseEvent){
+  function openProject(event:MouseEvent,coffee=false){
     if(isTauri()){
       event.preventDefault();
-      invoke('open_project').catch(fail);
+      invoke(coffee?'open_coffee':'open_project').catch(fail);
     }
   }
   let error=$state(''), notice=$state(''), search=$state(''), editor=$state('');
@@ -853,6 +853,10 @@
         <div class="line"><h2>3DPrint Ledger</h2><strong>{appVersion?'v'+appVersion:'Development build'}</strong></div>
         <p>Workshop bookkeeping for 3D printing. Track orders, materials and print costs in a local SQLite ledger.</p>
         <a href={repository} target="_blank" rel="noopener noreferrer" onclick={openProject}>postmanpat-303 / 3DPrint_Ledger on GitHub ↗</a>
+        <div class="line">
+          <p>Enjoying Ledger? A coffee is always appreciated.</p>
+          <a href="https://buymeacoffee.com/postmanpat" target="_blank" rel="noopener noreferrer" onclick={(event)=>openProject(event,true)}>☕ Buy me a coffee ↗</a>
+        </div>
       </section>
       <section class="panel settings about">
         <h2>Credits</h2>
