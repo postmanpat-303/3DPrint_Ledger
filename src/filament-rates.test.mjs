@@ -112,3 +112,26 @@ EU&#x52;**€42.80**
     ['Green',2,null],['Pink',1,null],
   ]);
 });
+
+test('unsliced projects expose colours without inventing weights',async()=>{
+  const profile={filament_type:['PETG','PETG','PETG'],filament_colour:['#FEE5A5','#000000','#2D9E59']};
+  const file=new File([zipSync({'Metadata/project_settings.config':strToU8(JSON.stringify(profile))})],'project.3mf');
+  const plate=await readSlicedPlate(file);
+  assert.equal(plate.manual,true);
+  assert.deepEqual(plate.slots.map(s=>s.swatch),profile.filament_colour);
+  await assert.rejects(readSlicedFile(file),/no per-slot/);
+});
+
+test('Snapmaker plate preserves rounded colour weights and time',async()=>{
+  const gcode='; filament used [g] = 4.24, 42.87, 85.60\n; total filament used [g] = 132.70\n; estimated printing time (normal mode) = 4h 50m 50s';
+  const file=new File([zipSync({'Metadata/plate_1.gcode':strToU8(gcode)})],'plate.gcode.3mf');
+  const plate=await readSlicedPlate(file);
+  assert.deepEqual(plate.slots.map(s=>s.grams),[4.24,42.87,85.6]);
+  assert.equal(plate.seconds,17450);
+});
+
+test('convert volume or length only with known material parameters',()=>{
+  assert.equal(readSlicedFilament('; filament used [cm3] = 0,10\n; filament_density = 1,1.25')[0].grams,12.5);
+  assert.equal(readSlicedFilament('; filament used [mm] = 1000\n; filament_density = 1.25\n; filament_diameter = 1.75')[0].grams,3.0066);
+  assert.throws(()=>readSlicedFilament('; filament used [mm] = 1000'));
+});
