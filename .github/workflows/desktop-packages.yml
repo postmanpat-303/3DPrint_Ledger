@@ -113,14 +113,14 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: packages
-      - name: Publish 0.1.6
+      - name: Publish 0.1.7
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          if gh release view v0.1.6-preview.1 >/dev/null 2>&1; then
+          if gh release view v0.1.7 >/dev/null 2>&1; then
             exit 0
           fi
-          gh release create v0.1.6-preview.1 packages/Windows-x64/*.exe packages/Linux-x64/*.deb packages/screenshots/*.png \
-            --target "$GITHUB_SHA" --latest --title "3DPrint Ledger 0.1.6" \
-            --notes "See the installed version in the sidebar and check for a newer build from Settings. Filament stock is red when empty, amber below four rolls’ worth, and green from four rolls. Dialogs now use a standard close symbol. Includes Windows and Debian x64 packages."
+          gh release create v0.1.7 packages/Windows-x64/*.exe packages/Linux-x64/*.deb packages/screenshots/*.png \
+            --target "$GITHUB_SHA" --latest --title "3DPrint Ledger 0.1.7" \
+            --notes "Import filament weights and print time from supported sliced 3MF files and estimate material costs using matching stock prices. Model-only files need slicing first. Remove individual filament purchases from active stock or reset the stock list for a recount. Restore entries without losing expense or usage history. Back up your ledger before upgrading."
