@@ -2,13 +2,13 @@
 
 ![3DPrint Ledger and a technical drawing of an FDM printer](docs/ledger-print-bed.svg)
 
-**Latest release · [0.1.8](https://github.com/postmanpat-303/3DPrint_Ledger/releases/tag/v0.1.8)**
+**Latest release · [0.1.9](https://github.com/postmanpat-303/3DPrint_Ledger/releases/tag/v0.1.9)**
 
 | Windows x64 | Debian / Ubuntu x64 |
 | --- | --- |
 | Download the setup `.exe` under **Assets** | Download the `.deb` under **Assets** |
 
-[Open release downloads](https://github.com/postmanpat-303/3DPrint_Ledger/releases/tag/v0.1.8) · [All releases](https://github.com/postmanpat-303/3DPrint_Ledger/releases) · [Build from source](#build-from-source)
+[Open release downloads](https://github.com/postmanpat-303/3DPrint_Ledger/releases/tag/v0.1.9) · [All releases](https://github.com/postmanpat-303/3DPrint_Ledger/releases) · [Build from source](#build-from-source)
 
 3DPrint Ledger is a local desktop app for small 3D-printing workshops. Take repeat orders, check what’s ready for collection, and keep track of payments, expenses and filament.
 
@@ -16,19 +16,19 @@
 
 Open **Orders** to enter a job from a reseller’s catalogue using their agreed prices. Keep track of what’s printing, ready or fulfilled. When a job is collected, record the sale and payment together, or record the payment later.
 
-![Workshop overview showing monthly sales, receipts and the production queue](https://github.com/postmanpat-303/3DPrint_Ledger/releases/download/v0.1.8/workshop-overview.png)
+![Workshop overview showing monthly sales, receipts and the production queue](https://github.com/postmanpat-303/3DPrint_Ledger/releases/download/v0.1.9/workshop-overview.png)
 
 ## Filament and print costs
 
 Track spool purchases and usage by material and colour. Check the cost per roll and per kilogram, or paste a Geeetech order to review and import its filament lines. Use a printer’s measured wattage, your electricity rate and a supported sliced plate to estimate the electricity cost per item.
 
-![Filament stock grouped by material and colour, with purchased and remaining quantities](https://github.com/postmanpat-303/3DPrint_Ledger/releases/download/v0.1.8/filament-stock.png)
+![Filament stock grouped by material and colour, with purchased and remaining quantities](https://github.com/postmanpat-303/3DPrint_Ledger/releases/download/v0.1.9/filament-stock.png)
 
 *Screenshots use sample workshop data. A fresh install starts with an empty ledger.*
 
-## What’s new in 0.1.8
+## What’s new in 0.1.9
 
-Import a sliced 3MF or G-code file to review grams by colour and print time. Match colours to stock purchases for per-colour costs and a combined filament and electricity estimate per item. On Windows, choose a plate and slice a trusted project locally with Snapmaker Orca, Bambu Studio or OrcaSlicer installed in its default location. On either platform, you can enter preview weights when a project contains filament settings but no sliced estimates.
+Review 3MF and G-code imports in one editable colour list. Save replaces the selected material recipe, and Cancel restores the previous settings. Choose Light, Dark, Synthwave, Dark Soul or Copper Lover in Settings. Ledger opens full screen with a matching title bar. Press F11 to switch to windowed mode. The new About page includes GitHub and searchable dependency credits.
 
 ## Installation and storage
 
