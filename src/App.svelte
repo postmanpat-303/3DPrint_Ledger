@@ -290,6 +290,13 @@
     owner=active.some(r=>r.id===id)?id:active.length===1?active[0].id:0;
     quantities={};teamQuantities={};orderDate=today();orderNotes='';request=crypto.randomUUID();direct=false;show('New order');
   }
+  function setTeamQuantity(product:number,team:string,input:HTMLInputElement){
+    const value=input.value===''?0:input.valueAsNumber;
+    if(!Number.isInteger(value)||value<0||value>100000)return;
+    const teams={...teamQuantities[product],[team]:value};
+    teamQuantities[product]=teams;
+    quantities[product]=Object.values(teams).reduce<number>((sum,count)=>sum+(count??0),0);
+  }
   function repeat(){
     const last=ledger.orders.find(o=>o.reseller===owner);
     if(!last)return;
@@ -371,6 +378,7 @@
               ? Object.fromEntries(Object.entries(teamQuantities[p.id]??{}).filter(([,count])=>count!==undefined&&count!==0))
               : {};
             const counts=Object.values(teams);
+            if(qty>100000)throw new Error('An order line can contain up to 100,000 boxes.');
             if(counts.some(count=>!Number.isInteger(count)||(count??0)<1)
               || counts.reduce<number>((sum,count)=>sum+(count??0),0)>qty){
               throw new Error('Football team quantities cannot exceed the total Sport Telefon boxes.');
@@ -927,13 +935,14 @@
           {#if owner}<div><button type="button" disabled={!ledger.orders.some(o=>o.reseller===owner)} onclick={repeat}>Repeat last order</button></div>{/if}
           <div class="cards">
             {#each catalogue as p}
+              {@const countedByTeam = isSportTelefon(p.name)&&Object.values(teamQuantities[p.id]??{}).some(count=>(count??0)>0)}
               <article class="panel product">
                 {@render photo(p)}
                 <div class="section-head"><div><strong>{p.name}</strong><p>{money(p.price)}</p></div></div>
                 <div class="stepper">
-                  <button type="button" aria-label={'Remove one '+p.name} onclick={()=>quantities[p.id]=Math.max(0,(quantities[p.id]||0)-1)}>-</button>
-                  <input aria-label={p.name+' quantity'} type="number" min="0" max="100000" step="1" bind:value={quantities[p.id]} placeholder="0">
-                  <button type="button" aria-label={'Add one '+p.name} onclick={()=>quantities[p.id]=Math.min(100000,(quantities[p.id]||0)+1)}>+</button>
+                  <button type="button" aria-label={'Remove one '+p.name} disabled={countedByTeam} onclick={()=>quantities[p.id]=Math.max(0,(quantities[p.id]||0)-1)}>-</button>
+                  <input aria-label={p.name+' quantity'} type="number" min="0" max="100000" step="1" readonly={countedByTeam} bind:value={quantities[p.id]} placeholder="0">
+                  <button type="button" aria-label={'Add one '+p.name} disabled={countedByTeam} onclick={()=>quantities[p.id]=Math.min(100000,(quantities[p.id]||0)+1)}>+</button>
                 </div>
               </article>
             {:else}<p>{owner?'No active products are assigned to this reseller.':'Select a reseller to see their catalogue.'}</p>{/each}
@@ -941,7 +950,7 @@
           {#each catalogue.filter(p=>isSportTelefon(p.name)) as p (p.id)}
           <details class="football-teams">
             <summary>Football teams · {p.name}</summary>
-            <small>Enter quantities by team within the box total above.</small>
+            <small>Team quantities update the box total automatically.</small>
             <div class="football-team-grid">
             {#each footballTeams as [team, colours] (team)}
               <label class="football-team">
@@ -952,9 +961,9 @@
                     {/each}
                   </span>
                 </span>
-                <input type="number" min="0" max={quantities[p.id]??0} step="1" placeholder="0"
+                <input type="number" min="0" max="100000" step="1" placeholder="0"
                   value={teamQuantities[p.id]?.[team]??''}
-                  oninput={event=>{teamQuantities[p.id]={...teamQuantities[p.id],[team]:event.currentTarget.value===''?undefined:event.currentTarget.valueAsNumber};}}>
+                  oninput={event=>setTeamQuantity(p.id,team,event.currentTarget)}>
               </label>
             {/each}
             </div>
@@ -1046,7 +1055,7 @@
   .football-team-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr)); gap:4px 16px; }
   .dialog-content .football-team { gap:8px; }
   .football-teams summary { padding:4px 0; cursor:pointer; display:block; list-style:revert; }
-  .football-team { display:grid; grid-template-columns:minmax(0,1fr) 64px; align-items:center; gap:8px; margin-top:6px; }
+  .football-team { display:grid; grid-template-columns:minmax(0,1fr) 80px; align-items:center; gap:8px; margin-top:6px; }
   .team-colours { display:inline-flex; gap:3px; margin-left:3px; vertical-align:middle; }
   .team-colours span { width:13px; height:13px; border:1px solid #8792a0; border-radius:3px; }
   .filament-metrics { margin-bottom:16px; }
