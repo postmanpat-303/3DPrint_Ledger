@@ -27,9 +27,9 @@ jobs:
       - run: cargo test --manifest-path src-tauri/Cargo.toml
         if: always()
       - run: npm run tauri build -- --no-bundle
-      - uses: actions/upload-artifact@v4
-        with:
-          name: 3DPrint-Ledger-Windows
-          path: src-tauri/target/release/ledger.exe
-          if-no-files-found: error
-          retention-days: 14
+      - name: Verify the Windows executable exists
+        shell: pwsh
+        run: |
+          if (-not (Test-Path -LiteralPath 'src-tauri/target/release/ledger.exe' -PathType Leaf)) {
+            throw 'The Windows build did not produce ledger.exe'
+          }

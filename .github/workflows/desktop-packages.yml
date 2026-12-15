@@ -71,7 +71,9 @@ jobs:
       - if: runner.os != 'macOS'
         run: npm run tauri build -- --ci --bundles ${{ matrix.bundle }} --config src-tauri/release.conf.json
       - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request'
         with:
+          retention-days: 3
           name: ${{ matrix.name }}
           path: src-tauri/target/${{ matrix.folder }}release/bundle/${{ matrix.bundle }}/*.${{ matrix.extension }}
           if-no-files-found: error
@@ -117,8 +119,9 @@ jobs:
           done
           node docs/capture-screenshots.mjs
       - uses: actions/upload-artifact@v4
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && github.event_name != 'pull_request'
         with:
+          retention-days: 3
           name: screenshots
           path: screenshots/*.png
           if-no-files-found: error
