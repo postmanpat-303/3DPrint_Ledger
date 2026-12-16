@@ -140,14 +140,70 @@ async fn restore_backup(state: State<'_, Ledger>, file: String) -> Result<String
 
 #[tauri::command]
 async fn export_csv(
+    app: tauri::AppHandle,
     state: State<'_, Ledger>,
     kind: String,
     month: String,
 ) -> Result<String, String> {
-    let _guard = state.operations.lock().await;
-    let data = store::snapshot(&state.db).await.map_err(message)?;
-    csv_text(&data, &kind, &month).map_err(message)
+    let data = {
+        let _guard = state.operations.lock().await;
+        store::snapshot(&state.db).await.map_err(message)?
+    };
+    let folder = app.path().download_dir().map_err(message)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        save_csv(&folder, &data, &kind, &month)
+            .map(|path| path.to_string_lossy().into_owned())
+            .map_err(|error| format!("Could not save CSV to {}. {error}", folder.display()))
+    })
+    .await
+    .map_err(message)?
 }
+
+fn save_csv(folder: &Path, data: &Value, kind: &str, month: &str) -> store::Result<PathBuf> {
+    use std::io::{ErrorKind, Write};
+
+    if !month.is_empty()
+        && (month.len() != 7
+            || chrono::NaiveDate::parse_from_str(&format!("{month}-01"), "%Y-%m-%d").is_err())
+    {
+        return Err("Select a valid report month.".into());
+    }
+    let csv = csv_text(data, kind, month)?;
+    let report = match kind {
+        "orders" => "sales",
+        "payments" => "receipts",
+        _ => "expenses",
+    };
+    std::fs::create_dir_all(folder)?;
+    let mut temporary = tempfile::NamedTempFile::new_in(folder)?;
+    temporary.write_all(b"\xEF\xBB\xBF")?;
+    temporary.write_all(csv.as_bytes())?;
+    temporary.as_file().sync_all()?;
+
+    let period = if month.is_empty() {
+        "all-months"
+    } else {
+        month
+    };
+    let mut attempt = 1;
+    loop {
+        let name = if attempt == 1 {
+            format!("{report}-{period}.csv")
+        } else {
+            format!("{report}-{period} ({attempt}).csv")
+        };
+        let path = folder.join(name);
+        match temporary.persist_noclobber(&path) {
+            Ok(_) => return Ok(path),
+            Err(error) if error.error.kind() == ErrorKind::AlreadyExists => {
+                temporary = error.file;
+                attempt += 1;
+            }
+            Err(error) => return Err(error.error.into()),
+        }
+    }
+}
+
 fn csv_text(data: &Value, kind: &str, month: &str) -> store::Result<String> {
     let (headers, date_key): (&[&str], &str) = match kind {
         "orders" => (

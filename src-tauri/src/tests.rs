@@ -1,6 +1,30 @@
-use super::{backup, csv_text, store};
+use super::{backup, csv_text, save_csv, store};
 use serde_json::{json, Value};
 use sqlx::SqlitePool;
+
+#[test]
+fn report_exports_save_all_three_csvs_without_overwriting() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = json!({"orders": [], "payments": [], "expenses": []});
+    for (kind, report) in [
+        ("orders", "sales"),
+        ("payments", "receipts"),
+        ("expenses", "expenses"),
+    ] {
+        let first = save_csv(dir.path(), &data, kind, "2026-12").unwrap();
+        assert_eq!(first, dir.path().join(format!("{report}-2026-12.csv")));
+        let bytes = std::fs::read(&first).unwrap();
+        assert!(bytes.starts_with(b"\xEF\xBB\xBF"));
+        assert!(bytes.len() > 3);
+
+        std::fs::write(&first, b"existing export").unwrap();
+        let second = save_csv(dir.path(), &data, kind, "2026-12").unwrap();
+        assert_eq!(second, dir.path().join(format!("{report}-2026-12 (2).csv")));
+        assert_eq!(std::fs::read(&first).unwrap(), b"existing export");
+        assert_eq!(std::fs::read(second).unwrap(), bytes);
+    }
+    assert!(save_csv(dir.path(), &data, "orders", "../bad").is_err());
+}
 
 #[tokio::test]
 async fn printer_fleet_is_idempotent_and_profiles_store_measured_values() {
